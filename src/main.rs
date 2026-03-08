@@ -20,8 +20,8 @@ struct Args {
     logger_capacity: usize,
 
     /// Verbose mode (print logs to console)
-    #[arg(long, default_value_t = true)]
-    verbose: bool,
+    #[arg(short, long, default_value_t = false)]
+    quiet: bool,
 
     /// Token for authenticating log requests (optional),
     /// if set, clients must include this token in the `Authorization` header as `Bearer <token>`
@@ -108,9 +108,9 @@ async fn main() {
 
     let config = SqlogConfig {
         logdir: args.dir.into(),
-        verbose: args.verbose,
+        verbose: !args.quiet,
         max_loggers: args.logger_capacity,
-        logger_config: sqlog::loglite::LogLiteConfig {
+        logger_config: sqlog::LogLiteConfig {
             n_shards: args.n_shards,
             buffer_size: args.buffer_size,
             flush_interval: std::time::Duration::from_secs(10),
@@ -126,13 +126,37 @@ async fn main() {
     let app = axum::Router::new()
         .route("/{logger_name}/log", axum::routing::post(log_handler))
         .route("/{logger_name}/log_batch", axum::routing::post(log_batch_handler))
-        .with_state(state);
+        .with_state(state.clone());
 
     let listener = tokio::net::TcpListener::bind(&args.addr).await
         .expect("Failed to bind to address");
 
-    axum::serve(listener, app).await
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal()).await
         .expect("Failed to start server");
 
-    println!("Hello, world!");
+    state.sqlog.close_all().await;
+    println!("Server shutdown gracefully.");
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c().await.unwrap();
+    };
+
+    let terminate = async {
+        tokio::signal::unix::signal(
+            tokio::signal::unix::SignalKind::terminate()
+        )
+        .unwrap()
+        .recv()
+        .await;
+    };
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+
+    println!("\nShutdown signal received...");
 }
