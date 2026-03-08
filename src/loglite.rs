@@ -34,8 +34,11 @@ impl AtomicInstant {
 }
 
 pub struct LogLiteConfig {
+
     pub n_shards: usize,
-    pub buffer_size: usize,                     // per shard buffer size
+
+    /// per shard buffer size
+    pub buffer_size: usize,
 
     /// how often the flush loop should check for flushing, 
     /// should be set to a high value to avoid unnecessary flushes, 

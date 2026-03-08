@@ -1,4 +1,5 @@
 use axum::extract::{Path, Json, State};
+use axum::http::{header, HeaderMap, StatusCode};
 use sqlog::{Sqlog, SqlogConfig, LogType};
 use clap::Parser;
 
@@ -22,6 +23,11 @@ struct Args {
     #[arg(long, default_value_t = true)]
     verbose: bool,
 
+    /// Token for authenticating log requests (optional),
+    /// if set, clients must include this token in the `Authorization` header as `Bearer <token>`
+    #[arg(long, default_value = None)]
+    token: Option<String>,
+
     /// Number of shards for each logger (higher means more concurrency but more disk files)
     #[arg(long, default_value_t = 4)]
     n_shards: usize,
@@ -37,23 +43,57 @@ struct Args {
 #[derive(Clone)]
 struct AppState {
     sqlog: Sqlog,
+    token: Option<String>,
+}
+
+fn authorize(headers: &HeaderMap, token: Option<&str>) -> Result<(), (StatusCode, String)> {
+    let Some(expected_token) = token else {
+        return Ok(());
+    };
+
+    let Some(header_value) = headers.get(header::AUTHORIZATION) else {
+        return Err((StatusCode::UNAUTHORIZED, "Missing Authorization header".to_string()));
+    };
+
+    let Ok(header_value) = header_value.to_str() else {
+        return Err((StatusCode::UNAUTHORIZED, "Invalid Authorization header".to_string()));
+    };
+
+    let Some(provided_token) = header_value.strip_prefix("Bearer ") else {
+        return Err((StatusCode::UNAUTHORIZED, "Invalid Authorization header".to_string()));
+    };
+
+    if provided_token != expected_token {
+        return Err((StatusCode::UNAUTHORIZED, "Invalid token".to_string()));
+    }
+
+    Ok(())
 }
 
 async fn log_handler(
     State(state): State<AppState>, 
+    headers: HeaderMap,
     Path(logger_name): Path<String>, 
     Json(record): Json<sqlog::LogRecord>, 
-) -> String {
+) -> impl axum::response::IntoResponse {
+    if let Err(response) = authorize(&headers, state.token.as_deref()) {
+        return response;
+    }
+
     state.sqlog.log(&logger_name, LogType::Single(record)).await.unwrap();
-    "OK".to_string()
+    (StatusCode::OK, "OK".to_string())
 }
 
 async fn log_batch_handler(
     State(state): State<AppState>, 
+    headers: HeaderMap,
     Path(logger_name): Path<String>, 
     Json(batch): Json<sqlog::LogBatch>, 
 ) -> impl axum::response::IntoResponse {
-    use axum::http::StatusCode;
+    if let Err(response) = authorize(&headers, state.token.as_deref()) {
+        return response;
+    }
+
     if !batch.is_valid() {
         return (StatusCode::BAD_REQUEST, "Invalid log batch".to_string());
     }
@@ -80,6 +120,7 @@ async fn main() {
 
     let state = AppState {
         sqlog: Sqlog::new(config),
+        token: args.token,
     };
 
     let app = axum::Router::new()

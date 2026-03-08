@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import argparse
 import random
+import threading
 import time
 from collections import Counter
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from typing import Literal
 
 import requests
@@ -14,6 +15,7 @@ import requests
 
 LevelName = Literal["trace", "debug", "info", "warn", "error", "fatal"]
 RequestSpec = tuple[str, int, int]
+_THREAD_LOCAL = threading.local()
 
 
 def parse_level(value: str) -> LevelName:
@@ -67,6 +69,12 @@ def parse_args() -> argparse.Namespace:
         help="Number of worker processes issuing requests.",
     )
     parser.add_argument(
+        "--threads-per-worker",
+        type=int,
+        default=4,
+        help="Number of threads each worker process uses to issue requests concurrently.",
+    )
+    parser.add_argument(
         "--level",
         type=parse_level,
         default="info",
@@ -110,6 +118,8 @@ def parse_args() -> argparse.Namespace:
         parser.error("--batch-size must be at least 1")
     if args.workers < 1:
         parser.error("--workers must be at least 1")
+    if args.threads_per_worker < 1:
+        parser.error("--threads-per-worker must be at least 1")
     if args.timeout <= 0:
         parser.error("--timeout must be greater than 0")
 
@@ -144,8 +154,15 @@ def create_session() -> requests.Session:
     return session
 
 
+def get_thread_session() -> requests.Session:
+    session = getattr(_THREAD_LOCAL, "session", None)
+    if session is None:
+        session = create_session()
+        _THREAD_LOCAL.session = session
+    return session
+
+
 def send_log(
-    session: requests.Session,
     *,
     base_url: str,
     logger_name: str,
@@ -156,6 +173,7 @@ def send_log(
     record_count: int,
     timeout: float,
 ) -> tuple[bool, int | str, float]:
+    session = get_thread_session()
     started_at = time.perf_counter()
     if record_count == 1:
         body = {
@@ -208,31 +226,36 @@ def run_worker(
     code: int,
     message_prefix: str,
     timeout: float,
+    threads_per_worker: int,
 ) -> tuple[int, list[float], dict[int | str, int]]:
-    session = create_session()
     success_count = 0
     latencies: list[float] = []
     failures: Counter[int | str] = Counter()
 
-    for logger_name, start_sequence, record_count in batch:
-        ok, status_or_error, elapsed = send_log(
-            session,
-            base_url=base_url,
-            logger_name=logger_name,
-            level=level,
-            code=code,
-            message_prefix=message_prefix,
-            start_sequence=start_sequence,
-            record_count=record_count,
-            timeout=timeout,
-        )
-        latencies.append(elapsed)
-        if ok:
-            success_count += 1
-        else:
-            failures[status_or_error] += 1
+    with ThreadPoolExecutor(max_workers=min(threads_per_worker, len(batch))) as executor:
+        futures = [
+            executor.submit(
+                send_log,
+                base_url=base_url,
+                logger_name=logger_name,
+                level=level,
+                code=code,
+                message_prefix=message_prefix,
+                start_sequence=start_sequence,
+                record_count=record_count,
+                timeout=timeout,
+            )
+            for logger_name, start_sequence, record_count in batch
+        ]
 
-    session.close()
+        for future in as_completed(futures):
+            ok, status_or_error, elapsed = future.result()
+            latencies.append(elapsed)
+            if ok:
+                success_count += 1
+            else:
+                failures[status_or_error] += 1
+
     return success_count, latencies, dict(failures)
 
 
@@ -260,6 +283,7 @@ def main() -> int:
         "Starting stress test: "
         f"base_url={args.base_url} total_records={total_records} "
         f"http_requests={total_http_requests} workers={len(work_batches)} "
+        f"threads_per_worker={args.threads_per_worker} "
         f"logger_count={len(logger_names)} batch_size={args.batch_size}"
     )
 
@@ -278,6 +302,7 @@ def main() -> int:
                 code=args.code,
                 message_prefix=args.message_prefix,
                 timeout=args.timeout,
+                threads_per_worker=args.threads_per_worker,
             )
             for batch in work_batches
         ]
