@@ -4,7 +4,7 @@ use tokio::sync::Mutex;
 use std::sync::Arc;
 use anyhow::Result;
 
-use super::log_record::LogRecord;
+use super::log_record::LogType;
 use super::loglite::{LogLite, LogLiteConfig};
 
 pub struct SqlogConfig {
@@ -50,13 +50,21 @@ impl Sqlog {
         }
     }
 
-    pub async fn log(&self, logger_name: &str, record: LogRecord) -> Result<()> {
+    pub async fn log(&self, logger_name: &str, value: LogType) -> Result<()> {
         if self.config.verbose {
-            println!("[{}] {}", logger_name, record.fmt());
+            match &value {
+                LogType::Single(record) => println!("[{}] {}", logger_name, record.fmt()), 
+                LogType::Batch(batch) => {
+                    let batch = batch.clone();
+                    for r in batch.to_records() {
+                        println!("[{}] {}", logger_name, r.fmt());
+                    }
+                }
+            }
         }
         let mut loggers = self.loggers.lock().await;
         if let Some(logger) = loggers.get(logger_name) {
-            logger.log(record).await.unwrap();
+            logger.log(value).await.unwrap();
         } else {
             if loggers.len() >= self.config.max_loggers {
                 clear_unused_loggers(&mut loggers).await;
@@ -67,7 +75,7 @@ impl Sqlog {
 
             let logger_path = self.config.logdir.join(format!("{}.db", logger_name));
             let logger = LogLite::spawn(logger_path, &self.config.logger_config).await.unwrap();
-            logger.log(record).await?;
+            logger.log(value).await?;
             loggers.insert(logger_name.to_string(), logger);
         }
         Ok(())

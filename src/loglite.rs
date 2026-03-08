@@ -4,7 +4,8 @@ use std::sync::Arc;
 use std::sync::atomic;
 use anyhow::Result;
 use super::log_record::{
-    LogRecord, init_database, insert_database, drain_database
+    LogRecord, LogType, 
+    init_database, insert_database, drain_database
 };
 
 struct AtomicInstant {
@@ -34,7 +35,16 @@ impl AtomicInstant {
 
 pub struct LogLiteConfig {
     pub n_shards: usize,
-    pub buffer_size: usize,     // per shard buffer size
+    pub buffer_size: usize,                     // per shard buffer size
+
+    /// how often the flush loop should check for flushing, 
+    /// should be set to a high value to avoid unnecessary flushes, 
+    /// since flushes will be triggered by buffer size anyway
+    pub flush_interval: std::time::Duration,
+
+    /// how often the drain loop should check for draining, 
+    /// can be set to a low value since it won't do anything if there are no logs to drain
+    pub drain_interval: std::time::Duration,    
 }
 
 pub struct LogLite {
@@ -62,8 +72,16 @@ impl LogLite {
         let rx = Arc::new(Mutex::new(rx));
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
+        let shard_dir = path.with_extension("shards");
+        if !shard_dir.exists() {
+            std::fs::create_dir(&shard_dir).expect("Failed to create shard directory");
+        }
+        if !shard_dir.is_dir() {
+            return Err(anyhow::anyhow!("Shard path {} is not a directory", shard_dir.display()));
+        }
+
         for i in 0..config.n_shards {
-            let worker_path = path.with_extension(format!("shard{}.db", i));
+            let worker_path = shard_dir.join(format!("shard{}.db", i));
             let worker = Arc::new(
                 LogWorker::init(
                     shutdown_rx.clone(),
@@ -77,8 +95,9 @@ impl LogLite {
             worker_handles.push(tokio::spawn(async move { _worker.run().await }));
 
             let _worker = worker.clone();
+            let _flush_interval = config.flush_interval.clone();
             worker_daemon_handles.push(tokio::spawn(async move { 
-                _worker.flush_loop(std::time::Duration::from_secs(10)).await 
+                _worker.flush_loop(_flush_interval).await 
             }));
 
             workers.push(worker);
@@ -87,6 +106,7 @@ impl LogLite {
         let drain_daemon_handle = tokio::spawn({
             let path = path.clone();
             let workers = workers.clone();
+            let drain_interval = config.drain_interval.clone();
             async move {
                 let mut shutdown_rx = shutdown_rx.clone();
                 'outer: loop {
@@ -96,7 +116,7 @@ impl LogLite {
                             _ = shutdown_rx.changed() => {
                                 break 'outer;
                             }
-                            _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
+                            _ = tokio::time::sleep(drain_interval) => {}
                         }
                         if let Err(e) = worker.drain(path.clone()).await {
                             println!("[!Error] Failed to drain logs from worker {}: {}", worker.path.display(), e);
@@ -124,8 +144,17 @@ impl LogLite {
         })
     }
 
-    pub async fn log(&self, log: LogRecord) -> Result<()> {
-        self.tx.send(log).await?;
+    pub async fn log(&self, v: LogType) -> Result<()> {
+        match v {
+            LogType::Single(record) => {
+                self.tx.send(record).await?;
+            }
+            LogType::Batch(batch) => {
+                for record in batch.to_records() {
+                    self.tx.send(record).await?;
+                }
+            }
+        }
         self.last_log_time.store_now();
         Ok(())
     }
@@ -199,7 +228,7 @@ impl LogWorker {
             path,
             buffer_size,
             state: Mutex::new(WorkerState {
-                buffer: Vec::with_capacity(buffer_size),
+                buffer: Vec::with_capacity(buffer_size + buffer_size / 2),
                 last_flush: std::time::Instant::now(),
                 drained: true, 
             }),

@@ -7,8 +7,23 @@ import random
 import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from typing import Literal
 
 import requests
+
+
+LevelName = Literal["trace", "debug", "info", "warn", "error", "fatal"]
+RequestSpec = tuple[str, int, int]
+
+
+def parse_level(value: str) -> LevelName:
+    normalized = value.strip().lower()
+    valid_levels = {"trace", "debug", "info", "warn", "error", "fatal"}
+    if normalized not in valid_levels:
+        raise argparse.ArgumentTypeError(
+            f"invalid log level '{value}', expected one of: {', '.join(sorted(valid_levels))}",
+        )
+    return normalized  # type: ignore[return-value]
 
 
 def parse_args() -> argparse.Namespace:
@@ -35,7 +50,13 @@ def parse_args() -> argparse.Namespace:
         "--requests-per-logger",
         type=int,
         default=10000,
-        help="Number of requests to send per logger.",
+        help="Number of log records to send per logger.",
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=1,
+        help="Number of log records to include in each HTTP request. Values above 1 use /log_batch.",
     )
     parser.add_argument(
         "--workers",
@@ -47,9 +68,9 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--level",
-        choices=["Trace", "Debug", "Info", "Warn", "Error", "Fatal"],
-        default="Info",
-        help="Log level value to send in each request.",
+        type=parse_level,
+        default="info",
+        help="Log level value to send in each request. Case-insensitive.",
     )
     parser.add_argument(
         "--code",
@@ -85,6 +106,8 @@ def parse_args() -> argparse.Namespace:
 
     if args.requests_per_logger < 1:
         parser.error("--requests-per-logger must be at least 1")
+    if args.batch_size < 1:
+        parser.error("--batch-size must be at least 1")
     if args.workers < 1:
         parser.error("--workers must be at least 1")
     if args.timeout <= 0:
@@ -102,11 +125,14 @@ def build_logger_names(args: argparse.Namespace) -> list[str]:
 def build_schedule(
     logger_names: list[str],
     requests_per_logger: int,
+    batch_size: int,
     shuffle_loggers: bool,
-) -> list[str]:
-    schedule = []
+) -> list[RequestSpec]:
+    schedule: list[RequestSpec] = []
     for logger_name in logger_names:
-        schedule.extend([logger_name] * requests_per_logger)
+        for start_index in range(0, requests_per_logger, batch_size):
+            record_count = min(batch_size, requests_per_logger - start_index)
+            schedule.append((logger_name, start_index + 1, record_count))
     if shuffle_loggers:
         random.shuffle(schedule)
     return schedule
@@ -123,21 +149,38 @@ def send_log(
     *,
     base_url: str,
     logger_name: str,
-    level: str,
+    level: LevelName,
     code: int,
     message_prefix: str,
-    sequence: int,
+    start_sequence: int,
+    record_count: int,
     timeout: float,
 ) -> tuple[bool, int | str, float]:
     started_at = time.perf_counter()
-    body = {
-        "timestamp": time.time(),
-        "level": level,
-        "code": code,
-        "message": f"{message_prefix} logger={logger_name} seq={sequence}",
-    }
+    if record_count == 1:
+        body = {
+            "timestamp": time.time(),
+            "level": level,
+            "code": code,
+            "message": f"{message_prefix} logger={logger_name} seq={start_sequence}",
+        }
+        url = f"{base_url.rstrip('/')}/{logger_name}/log"
+    else:
+        timestamps = []
+        messages = []
+        for offset in range(record_count):
+            sequence = start_sequence + offset
+            timestamps.append(time.time())
+            messages.append(f"{message_prefix} logger={logger_name} seq={sequence}")
 
-    url = f"{base_url.rstrip('/')}/{logger_name}/log"
+        body = {
+            "timestamps": timestamps,
+            "levels": [level] * record_count,
+            "codes": [code] * record_count,
+            "messages": messages,
+        }
+        url = f"{base_url.rstrip('/')}/{logger_name}/log_batch"
+
     try:
         response = session.post(url, json=body, timeout=timeout)
         elapsed = time.perf_counter() - started_at
@@ -149,19 +192,19 @@ def send_log(
         return False, type(error).__name__, elapsed
 
 
-def chunk_schedule(schedule: list[str], workers: int) -> list[list[tuple[int, str]]]:
+def chunk_schedule(schedule: list[RequestSpec], workers: int) -> list[list[RequestSpec]]:
     worker_count = min(workers, len(schedule))
-    chunks: list[list[tuple[int, str]]] = [[] for _ in range(worker_count)]
-    for sequence, logger_name in enumerate(schedule, start=1):
-        chunks[(sequence - 1) % worker_count].append((sequence, logger_name))
+    chunks: list[list[RequestSpec]] = [[] for _ in range(worker_count)]
+    for index, request in enumerate(schedule):
+        chunks[index % worker_count].append(request)
     return [chunk for chunk in chunks if chunk]
 
 
 def run_worker(
-    batch: list[tuple[int, str]],
+    batch: list[RequestSpec],
     *,
     base_url: str,
-    level: str,
+    level: LevelName,
     code: int,
     message_prefix: str,
     timeout: float,
@@ -171,7 +214,7 @@ def run_worker(
     latencies: list[float] = []
     failures: Counter[int | str] = Counter()
 
-    for sequence, logger_name in batch:
+    for logger_name, start_sequence, record_count in batch:
         ok, status_or_error, elapsed = send_log(
             session,
             base_url=base_url,
@@ -179,7 +222,8 @@ def run_worker(
             level=level,
             code=code,
             message_prefix=message_prefix,
-            sequence=sequence,
+            start_sequence=start_sequence,
+            record_count=record_count,
             timeout=timeout,
         )
         latencies.append(elapsed)
@@ -205,15 +249,18 @@ def main() -> int:
     schedule = build_schedule(
         logger_names,
         args.requests_per_logger,
+        args.batch_size,
         args.shuffle_loggers,
     )
     work_batches = chunk_schedule(schedule, args.workers)
-    total_requests = len(schedule)
+    total_http_requests = len(schedule)
+    total_records = len(logger_names) * args.requests_per_logger
 
     print(
         "Starting stress test: "
-        f"base_url={args.base_url} total_requests={total_requests} "
-        f"workers={len(work_batches)} logger_count={len(logger_names)}"
+        f"base_url={args.base_url} total_records={total_records} "
+        f"http_requests={total_http_requests} workers={len(work_batches)} "
+        f"logger_count={len(logger_names)} batch_size={args.batch_size}"
     )
 
     success_count = 0
@@ -243,18 +290,23 @@ def main() -> int:
 
     total_elapsed = time.perf_counter() - started_at
     latencies.sort()
-    failure_count = total_requests - success_count
-    requests_per_second = total_requests / total_elapsed if total_elapsed > 0 else 0.0
+    failure_count = total_http_requests - success_count
+    requests_per_second = (
+        total_http_requests / total_elapsed if total_elapsed > 0 else 0.0
+    )
+    records_per_second = total_records / total_elapsed if total_elapsed > 0 else 0.0
 
     print("Completed stress test")
-    print(f"  successful requests: {success_count}")
-    print(f"  failed requests:     {failure_count}")
-    print(f"  total duration:      {total_elapsed:.3f}s")
-    print(f"  throughput:          {requests_per_second:.2f} req/s")
-    print(f"  latency min:         {latencies[0] * 1000:.2f} ms")
-    print(f"  latency p50:         {percentile(latencies, 0.50) * 1000:.2f} ms")
-    print(f"  latency p95:         {percentile(latencies, 0.95) * 1000:.2f} ms")
-    print(f"  latency max:         {latencies[-1] * 1000:.2f} ms")
+    print(f"  successful HTTP requests: {success_count}")
+    print(f"  failed HTTP requests:     {failure_count}")
+    print(f"  total log records:        {total_records}")
+    print(f"  total duration:           {total_elapsed:.3f}s")
+    print(f"  HTTP throughput:          {requests_per_second:.2f} req/s")
+    print(f"  record throughput:        {records_per_second:.2f} records/s")
+    print(f"  latency min:              {latencies[0] * 1000:.2f} ms")
+    print(f"  latency p50:              {percentile(latencies, 0.50) * 1000:.2f} ms")
+    print(f"  latency p95:              {percentile(latencies, 0.95) * 1000:.2f} ms")
+    print(f"  latency max:              {latencies[-1] * 1000:.2f} ms")
 
     if failures:
         print("  failures by status/error:")

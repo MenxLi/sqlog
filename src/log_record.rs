@@ -2,6 +2,7 @@ use anyhow::Result;
 use tokio_rusqlite::{rusqlite, params};
 
 #[derive(serde::Deserialize, Debug, Copy, Clone)]
+#[serde(rename_all = "lowercase")]
 #[repr(i32)]
 pub enum LogLevel {
     Trace = 0,
@@ -125,4 +126,33 @@ pub async fn drain_database(src_path: &str, dst_path: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(serde::Deserialize, Debug, Clone)]
+pub struct LogBatch {
+    pub timestamps: Vec<f64>,
+    pub levels: Vec<LogLevel>,
+    pub codes: Vec<i32>,
+    pub messages: Vec<String>,
+}
 
+impl LogBatch {
+    pub fn to_records(self) -> Vec<LogRecord> {
+        self.timestamps.into_iter().zip(self.levels).zip(self.codes).zip(self.messages)
+            .map(|(((timestamp, level), code), message)| LogRecord {
+                timestamp,
+                level,
+                code,
+                message,
+            })
+            .collect()
+    }
+
+    pub fn is_valid(&self) -> bool {
+        let len = self.timestamps.len();
+        self.levels.len() == len && self.codes.len() == len && self.messages.len() == len
+    }
+}
+
+pub enum LogType {
+    Batch(LogBatch),
+    Single(LogRecord),
+}

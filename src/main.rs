@@ -1,5 +1,5 @@
 use axum::extract::{Path, Json, State};
-use sqlog::{Sqlog, SqlogConfig};
+use sqlog::{Sqlog, SqlogConfig, LogType};
 use clap::Parser;
 
 #[derive(Parser, Debug)]
@@ -15,7 +15,7 @@ struct Args {
     dir: String,
 
     /// Maximum number of loggers to keep in memory
-    #[arg(short, long, default_value_t = 8)]
+    #[arg(short, long, default_value_t = 16)]
     logger_capacity: usize,
 
     /// Verbose mode (print logs to console)
@@ -44,8 +44,21 @@ async fn log_handler(
     Path(logger_name): Path<String>, 
     Json(record): Json<sqlog::LogRecord>, 
 ) -> String {
-    state.sqlog.log(&logger_name, record).await.unwrap();
+    state.sqlog.log(&logger_name, LogType::Single(record)).await.unwrap();
     "OK".to_string()
+}
+
+async fn log_batch_handler(
+    State(state): State<AppState>, 
+    Path(logger_name): Path<String>, 
+    Json(batch): Json<sqlog::LogBatch>, 
+) -> impl axum::response::IntoResponse {
+    use axum::http::StatusCode;
+    if !batch.is_valid() {
+        return (StatusCode::BAD_REQUEST, "Invalid log batch".to_string());
+    }
+    state.sqlog.log(&logger_name, LogType::Batch(batch)).await.unwrap();
+    return (StatusCode::OK, "OK".to_string());
 }
 
 #[tokio::main]
@@ -60,6 +73,8 @@ async fn main() {
         logger_config: sqlog::loglite::LogLiteConfig {
             n_shards: args.n_shards,
             buffer_size: args.buffer_size,
+            flush_interval: std::time::Duration::from_secs(10),
+            drain_interval: std::time::Duration::from_secs(1),
         },
     };
 
@@ -69,6 +84,7 @@ async fn main() {
 
     let app = axum::Router::new()
         .route("/{logger_name}/log", axum::routing::post(log_handler))
+        .route("/{logger_name}/log_batch", axum::routing::post(log_batch_handler))
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(&args.addr).await
