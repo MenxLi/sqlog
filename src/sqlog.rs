@@ -1,0 +1,82 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use tokio::sync::Mutex;
+use std::sync::Arc;
+use anyhow::Result;
+
+use super::log_record::LogRecord;
+use super::loglite::{LogLite, LogLiteConfig};
+
+pub struct SqlogConfig {
+    pub logdir: PathBuf,
+    pub verbose: bool,
+    pub max_loggers: usize,
+    pub logger_config: LogLiteConfig,
+}
+
+#[derive(Clone)]
+pub struct Sqlog {
+    config: Arc<SqlogConfig>,
+    loggers: Arc<Mutex<HashMap<String, LogLite>>>,
+}
+
+pub async fn clear_unused_loggers(loggers: &mut HashMap<String, LogLite>) {
+    let keys_to_remove = loggers.iter()
+        .filter_map(|(name, logger)| {
+            if logger.is_clear() {
+                Some(name.clone())
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+
+    for key in keys_to_remove {
+        if let Some(logger) = loggers.remove(&key) {
+            logger.close().await;
+        }
+    }
+}
+
+impl Sqlog {
+    pub fn new(config: SqlogConfig) -> Self {
+        if !config.logdir.exists() {
+            std::fs::create_dir(&config.logdir).expect("Failed to create log directory");
+        }
+
+        Self {
+            config: Arc::new(config),
+            loggers: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub async fn log(&self, logger_name: &str, record: LogRecord) -> Result<()> {
+        if self.config.verbose {
+            println!("[{}] {}", logger_name, record.fmt());
+        }
+        let mut loggers = self.loggers.lock().await;
+        if let Some(logger) = loggers.get(logger_name) {
+            logger.log(record).await.unwrap();
+        } else {
+            if loggers.len() >= self.config.max_loggers {
+                clear_unused_loggers(&mut loggers).await;
+                if loggers.len() >= self.config.max_loggers {
+                    return Err(anyhow::anyhow!("Maximum number of loggers reached and no unused loggers to clear"));
+                }
+            }
+
+            let logger_path = self.config.logdir.join(format!("{}.db", logger_name));
+            let logger = LogLite::spawn(logger_path, &self.config.logger_config).await.unwrap();
+            logger.log(record).await?;
+            loggers.insert(logger_name.to_string(), logger);
+        }
+        Ok(())
+    }
+
+    pub async fn close_all(&self) {
+        let mut loggers = self.loggers.lock().await;
+        for (_, logger) in loggers.drain() {
+            logger.close().await;
+        }
+    }
+}
