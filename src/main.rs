@@ -3,6 +3,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use sqlog::{Sqlog, SqlogConfig, LogType};
 use clap::Parser;
 
+/// A high-throughput logging service that accepts log messages via HTTP and stores them in SQLite databases.
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 struct Args {
@@ -19,7 +20,7 @@ struct Args {
     #[arg(short, long, default_value_t = 16)]
     logger_capacity: usize,
 
-    /// Verbose mode (print logs to console)
+    /// If set, the server will not print log messages to stdout (only store in files)
     #[arg(short, long, default_value_t = false)]
     quiet: bool,
 
@@ -37,7 +38,6 @@ struct Args {
     buffer_size: usize,
 
 }
-
 
 
 #[derive(Clone)]
@@ -88,12 +88,13 @@ async fn log_batch_handler(
     State(state): State<AppState>, 
     headers: HeaderMap,
     Path(logger_name): Path<String>, 
-    Json(batch): Json<sqlog::LogBatch>, 
+    Json(batch_raw): Json<sqlog::LogBatchRaw>, 
 ) -> impl axum::response::IntoResponse {
     if let Err(response) = authorize(&headers, state.token.as_deref()) {
         return response;
     }
 
+    let batch = batch_raw.to_batch();
     if !batch.is_valid() {
         return (StatusCode::BAD_REQUEST, "Invalid log batch".to_string());
     }
@@ -131,6 +132,7 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(&args.addr).await
         .expect("Failed to bind to address");
 
+    println!("Server running on http://{}", args.addr);
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal()).await
         .expect("Failed to start server");

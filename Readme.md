@@ -2,7 +2,7 @@
 
 Fast logging server backed by sharded SQLite.
 
-Handles 100k writes/sec at roughly 10 ms latency.
+Handles up to 100k writes/sec at roughly 10 ms latency.
 
 <details>
 <summary>
@@ -57,15 +57,14 @@ curl -X POST http://[service_address]/[logger_name]/log \
     }'
 ```
 
-Send a batch of logs:
+Of the fields, only `message` is required.   
+Send a batch of logs, omitting `timestamp` and `code` to use defaults:
 ```sh
 curl -X POST http://[service_address]/[logger_name]/log_batch \
     -H "Content-Type: application/json" \
     -H "Authorization: Bearer [token]" \
     -d '{
-        "timestamps": [1741392000.123, 1741392000.456],
         "levels": ["info", "warn"],
-        "codes": [1000, 1001],
         "messages": ["service started", "high memory usage"]
     }'
 ```

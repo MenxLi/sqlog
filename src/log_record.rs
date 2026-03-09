@@ -25,11 +25,31 @@ impl From<i32> for LogLevel {
     }
 }
 
+fn default_timestamp() -> f64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    now.as_secs_f64()
+}
+fn default_log_level() -> LogLevel {
+    LogLevel::Info
+}
+
 #[derive(serde::Deserialize, Debug, Clone)]
 pub struct LogRecord {
-    pub timestamp: f64,     // Unix timestamp in seconds 
+    /// Unix timestamp in seconds, default to current time if not provided
+    #[serde(default = "default_timestamp")]
+    pub timestamp: f64,     
+
+    /// Log level, default to Info if not provided
+    #[serde(default = "default_log_level")]
     pub level: LogLevel,
-    pub code: i32,          // Optional code for categorizing log messages
+
+    /// Optional code field for categorizing logs, default to 0 if not provided
+    #[serde(default)]
+    pub code: i32,
+
+    /// The log message content
     pub message: String,
 }
 
@@ -121,6 +141,34 @@ pub async fn drain_database(src_path: &str, dst_path: &str) -> Result<()> {
     })
     .await?;
     Ok(())
+}
+
+/// An intermidiate struct for deserializing log batches from JSON, 
+/// allowing optional fields with defaults
+#[derive(serde::Deserialize, Debug, Clone)]
+pub struct LogBatchRaw {
+    #[serde(default)]
+    pub timestamps: Option<Vec<f64>>,
+    #[serde(default)]
+    pub levels: Option<Vec<LogLevel>>,
+    #[serde(default)]
+    pub codes: Option<Vec<i32>>,
+    pub messages: Vec<String>,
+}
+
+impl LogBatchRaw {
+    pub fn to_batch(self) -> LogBatch {
+        let len = self.messages.len();
+        let timestamps = self.timestamps.unwrap_or_else(|| vec![default_timestamp(); len]);
+        let levels = self.levels.unwrap_or_else(|| vec![default_log_level(); len]);
+        let codes = self.codes.unwrap_or_else(|| vec![0; len]);
+        LogBatch {
+            timestamps,
+            levels,
+            codes,
+            messages: self.messages,
+        }
+    }
 }
 
 #[derive(serde::Deserialize, Debug, Clone)]

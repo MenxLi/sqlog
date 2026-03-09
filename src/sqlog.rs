@@ -78,7 +78,7 @@ impl Sqlog {
         }
 
         {
-            print!("{}\r", self.stat.lock().unwrap().fmt());
+            print!("\r{}\r", self.stat.lock().unwrap().fmt());
             use std::io::Write;
             std::io::stdout().flush().unwrap();
         }
