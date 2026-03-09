@@ -1,6 +1,7 @@
 mod log_record;
 mod log_worker;
 mod loglite;
+mod stat_counter;
 
 pub mod sqlog;
 

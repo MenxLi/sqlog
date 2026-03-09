@@ -35,16 +35,16 @@ Completed stress test
 
 ## Usage
 - Use `--help` to see all config options.
-- The app support multiple loggers, each identified by a unique name in the URL path. Each logger writes to its own SQLite database file.
+- The app support multiple loggers, each identified by name in the URL path. Each logger writes to its own SQLite database file.
 - Each log can be associated with an integer categorical code.
 - It support two endpoints for logging:
-    - `POST /[logger_name]/log`: Accepts a single log record in JSON format.
-    - `POST /[logger_name]/log_batch`: Accepts a batch of log records in JSON format, where each field is an array of values.
+    - `POST /[logger_name]/log`: Accepts a single log in JSON format.
+    - `POST /[logger_name]/log_batch`: Accepts a batch of logs in JSON format, where each field is an array of values.
 - Authentication is optional and can be enabled by setting a token in the server CLI config. If enabled, clients should include the token in the `Authorization` header as `Bearer <token>`.
 
 ## Example
 
-Send a single log record:
+Send a single log:
 ```sh
 curl -X POST http://[service_address]/[logger_name]/log \
     -H "Content-Type: application/json" \
@@ -57,7 +57,7 @@ curl -X POST http://[service_address]/[logger_name]/log \
     }'
 ```
 
-Send a batch of log records:
+Send a batch of logs:
 ```sh
 curl -X POST http://[service_address]/[logger_name]/log_batch \
     -H "Content-Type: application/json" \

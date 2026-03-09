@@ -1,27 +1,25 @@
 use anyhow::Result;
 use tokio_rusqlite::{rusqlite, params};
 
-#[derive(serde::Deserialize, Debug, Copy, Clone)]
+#[derive(serde::Deserialize, Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
 #[repr(i32)]
 pub enum LogLevel {
-    Trace = 0,
-    Debug = 1, 
-    Info = 2,
-    Warn = 3,
-    Error = 4,
-    Fatal = 5,
+    Debug = 0, 
+    Info = 1,
+    Warn = 2,
+    Error = 3,
+    Fatal = 4,
 }
 
 impl From<i32> for LogLevel {
     fn from(value: i32) -> Self {
         match value {
-            0 => LogLevel::Trace,
-            1 => LogLevel::Debug,
-            2 => LogLevel::Info,
-            3 => LogLevel::Warn,
-            4 => LogLevel::Error,
-            5 => LogLevel::Fatal,
+            0 => LogLevel::Debug,
+            1 => LogLevel::Info,
+            2 => LogLevel::Warn,
+            3 => LogLevel::Error,
+            4 => LogLevel::Fatal,
             _ => LogLevel::Info, // Default to Info for unknown values
         }
     }
@@ -39,9 +37,8 @@ impl LogRecord {
     pub fn fmt(&self) -> String {
         // print with color based on log level
         let level_str = match self.level {
-            LogLevel::Trace => "\x1b[34mTRACE\x1b[0m", // Blue
-            LogLevel::Debug => "\x1b[36mDEBUG\x1b[0m", // Cyan
-            LogLevel::Info => "\x1b[32mINFO\x1b[0m",  // Green
+            LogLevel::Debug => "\x1b[34mDEBUG\x1b[0m", // Blue
+            LogLevel::Info => "\x1b[36mINFO\x1b[0m", // Cyan
             LogLevel::Warn => "\x1b[33mWARN\x1b[0m",  // Yellow
             LogLevel::Error => "\x1b[31mERROR\x1b[0m", // Red
             LogLevel::Fatal => "\x1b[35mFATAL\x1b[0m", // Magenta

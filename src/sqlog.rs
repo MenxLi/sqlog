@@ -4,8 +4,9 @@ use tokio::sync::Mutex;
 use std::sync::Arc;
 use anyhow::Result;
 
-use super::log_record::LogType;
+use super::log_record::{LogType};
 use super::loglite::{LogLite, LogLiteConfig};
+use super::stat_counter::StatCounter;
 
 pub struct SqlogConfig {
     pub logdir: PathBuf,
@@ -18,6 +19,7 @@ pub struct SqlogConfig {
 pub struct Sqlog {
     config: Arc<SqlogConfig>,
     loggers: Arc<Mutex<HashMap<String, LogLite>>>,
+    stat: Arc<std::sync::Mutex<StatCounter>>,
 }
 
 pub async fn clear_unused_loggers(loggers: &mut HashMap<String, LogLite>) {
@@ -47,12 +49,18 @@ impl Sqlog {
         Self {
             config: Arc::new(config),
             loggers: Arc::new(Mutex::new(HashMap::new())),
+            stat: Arc::new(std::sync::Mutex::new(StatCounter::new())),
         }
     }
 
     pub async fn log(&self, logger_name: &str, value: LogType) -> Result<()> {
         if logger_name.contains('/') || logger_name.contains('\\') || logger_name.contains("..") {
             return Err(anyhow::anyhow!("Invalid logger name: {}", logger_name));
+        }
+
+        {
+            let mut stat = self.stat.lock().unwrap();
+            stat.update(&value);
         }
 
         if self.config.verbose {
@@ -67,6 +75,12 @@ impl Sqlog {
                     println!("{}", output);
                 }
             }
+        }
+
+        {
+            print!("{}\r", self.stat.lock().unwrap().fmt());
+            use std::io::Write;
+            std::io::stdout().flush().unwrap();
         }
 
         let mut loggers = self.loggers.lock().await;
