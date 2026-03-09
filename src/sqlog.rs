@@ -51,17 +51,24 @@ impl Sqlog {
     }
 
     pub async fn log(&self, logger_name: &str, value: LogType) -> Result<()> {
+        if logger_name.contains('/') || logger_name.contains('\\') || logger_name.contains("..") {
+            return Err(anyhow::anyhow!("Invalid logger name: {}", logger_name));
+        }
+
         if self.config.verbose {
             match &value {
                 LogType::Single(record) => println!("[{}] {}", logger_name, record.fmt()), 
                 LogType::Batch(batch) => {
                     let batch = batch.clone();
-                    for r in batch.to_records() {
-                        println!("[{}] {}", logger_name, r.fmt());
-                    }
+                    let lines = batch.to_records().into_iter()
+                        .map(|r| format!("[{}] {}", logger_name, r.fmt()))
+                        .collect::<Vec<_>>();
+                    let output = lines.join("\n");
+                    println!("{}", output);
                 }
             }
         }
+
         let mut loggers = self.loggers.lock().await;
         if let Some(logger) = loggers.get(logger_name) {
             logger.log(value).await.unwrap();

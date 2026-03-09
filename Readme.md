@@ -35,8 +35,8 @@ Completed stress test
 
 ## Usage
 - Use `--help` to see all config options.
-- The app support multiple loggers, each identified by a unique name in the URL path. Each logger writes to its own SQLite database file (and sharded into multiple files internally for performance).
-- Each log can be associate an integer categorical code.
+- The app support multiple loggers, each identified by a unique name in the URL path. Each logger writes to its own SQLite database file.
+- Each log can be associated with an integer categorical code.
 - It support two endpoints for logging:
     - `POST /[logger_name]/log`: Accepts a single log record in JSON format.
     - `POST /[logger_name]/log_batch`: Accepts a batch of log records in JSON format, where each field is an array of values.

@@ -51,7 +51,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--requests-per-logger",
         type=int,
-        default=10000,
+        default=100_000,
         help="Number of log records to send per logger.",
     )
     parser.add_argument(
@@ -65,7 +65,7 @@ def parse_args() -> argparse.Namespace:
         "--concurrency",
         dest="workers",
         type=int,
-        default=100,
+        default=4,
         help="Number of worker processes issuing requests.",
     )
     parser.add_argument(
@@ -79,12 +79,6 @@ def parse_args() -> argparse.Namespace:
         type=parse_level,
         default="info",
         help="Log level value to send in each request. Case-insensitive.",
-    )
-    parser.add_argument(
-        "--code",
-        type=int,
-        default=1001,
-        help="Integer code included in each log record.",
     )
     parser.add_argument(
         "--message-prefix",
@@ -299,7 +293,7 @@ def main() -> int:
                 batch,
                 base_url=args.base_url,
                 level=args.level,
-                code=args.code,
+                code=1001,
                 message_prefix=args.message_prefix,
                 timeout=args.timeout,
                 threads_per_worker=args.threads_per_worker,
