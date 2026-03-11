@@ -8,41 +8,36 @@ use super::log_record::{
 };
 
 pub struct LogWorker {
-    shutdown_rx: watch::Receiver<bool>,
-    rx: Arc<Mutex<mpsc::Receiver<LogRecord>>>,
-    path: PathBuf,
-    buffer_size: usize,
-    state: Mutex<WorkerState>,
+    pub shutdown_rx: watch::Receiver<bool>,
+    pub rx: Arc<Mutex<mpsc::Receiver<LogRecord>>>,
+    pub path: PathBuf,
+    pub buffer_size: usize,
+    pub state: Mutex<WorkerState>,
 }
 
-struct WorkerState {
+pub struct WorkerState {
     buffer: Vec<LogRecord>,
     last_flush: std::time::Instant,
     drained: bool,
 }
 
+impl WorkerState {
+    pub fn new(expected_buffer_size: usize) -> Self {
+        Self {
+            buffer: Vec::with_capacity(expected_buffer_size + expected_buffer_size / 2),
+            last_flush: std::time::Instant::now(),
+            drained: true,
+        }
+    }
+}
+
 impl LogWorker {
-    pub async fn init(
-        shutdown_rx: watch::Receiver<bool>,
-        rx: Arc<Mutex<mpsc::Receiver<LogRecord>>>, 
-        path: PathBuf, 
-        buffer_size: usize
-    ) -> Result<Self> {
-        if let Err(e) = init_database(&path.to_string_lossy()).await {
-            println!("[!Error] Failed to initialize database {}: {}", path.display(), e);
+    pub async fn init( self, ) -> Result<Self> {
+        if let Err(e) = init_database(&self.path.to_string_lossy()).await {
+            println!("[!Error] Failed to initialize database {}: {}", self.path.display(), e);
             return Err(anyhow::anyhow!(e));
         }
-        Ok(Self {
-            shutdown_rx,
-            rx,
-            path,
-            buffer_size,
-            state: Mutex::new(WorkerState {
-                buffer: Vec::with_capacity(buffer_size + buffer_size / 2),
-                last_flush: std::time::Instant::now(),
-                drained: true, 
-            }),
-        })
+        Ok(self)
     }
 
     pub async fn run(&self) {

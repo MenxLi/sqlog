@@ -6,7 +6,7 @@ use anyhow::Result;
 use super::log_record::{
     LogRecord, LogType, init_database
 };
-use super::log_worker::LogWorker;
+use super::log_worker::{LogWorker, WorkerState};
 
 struct AtomicInstant {
     base: std::time::Instant,
@@ -86,12 +86,16 @@ impl LogLite {
         for i in 0..config.n_shards {
             let worker_path = shard_dir.join(format!("shard{}.db", i));
             let worker = Arc::new(
-                LogWorker::init(
-                    shutdown_rx.clone(),
-                    rx.clone(), 
-                    worker_path,
-                    config.buffer_size, 
-                    ).await?
+                LogWorker {
+                    shutdown_rx: shutdown_rx.clone(),
+                    rx: rx.clone(),
+                    path: worker_path,
+                    buffer_size: config.buffer_size,
+                    state: Mutex::new(
+                        WorkerState::new(config.buffer_size)
+                    ),
+                }
+                .init().await?
             );
 
             let _worker = worker.clone();
