@@ -115,7 +115,7 @@ async fn main() {
             n_shards: args.n_shards,
             buffer_size: args.buffer_size,
             flush_interval: std::time::Duration::from_secs(10),
-            drain_interval: std::time::Duration::from_secs(1),
+            drain_interval: std::time::Duration::from_secs(60),
         },
     };
 

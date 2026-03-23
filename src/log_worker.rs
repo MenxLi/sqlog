@@ -9,6 +9,7 @@ use super::log_record::{
 
 pub struct LogWorker {
     pub shutdown_rx: watch::Receiver<bool>,
+    pub wakeup_drain_tx: watch::Sender<bool>,
     pub rx: Arc<Mutex<mpsc::Receiver<LogRecord>>>,
     pub path: PathBuf,
     pub buffer_size: usize,
@@ -104,6 +105,9 @@ impl LogWorker {
         }
         state.last_flush = std::time::Instant::now();
         state.drained = false;
+        self.wakeup_drain_tx.send(true).unwrap_or_else(
+            |e| { println!("[!Error] Failed to send wakeup drain signal: {}", e); }
+        );
     }
 
     pub fn is_clear(&self) -> bool {

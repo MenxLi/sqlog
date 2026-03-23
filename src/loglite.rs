@@ -45,8 +45,8 @@ pub struct LogLiteConfig {
     /// since flushes will be triggered by buffer size anyway
     pub flush_interval: std::time::Duration,
 
-    /// how often the drain loop should check for draining, 
-    /// can be set to a low value since it won't do anything if there are no logs to drain
+    /// how often (at most) the drain loop should check for draining,
+    /// can be set to a large value since drains will be triggered by internal signals
     pub drain_interval: std::time::Duration,    
 }
 
@@ -74,6 +74,7 @@ impl LogLite {
 
         let rx = Arc::new(Mutex::new(rx));
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (wakeup_drain_tx, wakeup_drain_rx) = watch::channel(false);
 
         let shard_dir = path.with_extension("shards");
         if !shard_dir.exists() {
@@ -88,6 +89,7 @@ impl LogLite {
             let worker = Arc::new(
                 LogWorker {
                     shutdown_rx: shutdown_rx.clone(),
+                    wakeup_drain_tx: wakeup_drain_tx.clone(),
                     rx: rx.clone(),
                     path: worker_path,
                     buffer_size: config.buffer_size,
@@ -116,15 +118,31 @@ impl LogLite {
             let drain_interval = config.drain_interval.clone();
             async move {
                 let mut shutdown_rx = shutdown_rx.clone();
+                let mut wakeup_drain_rx = wakeup_drain_rx.clone();
                 'outer: loop {
-                    for worker in &workers {
-                        if shutdown_rx.borrow().clone() { break; }
+                    // first check if we need to wake up the drain loop, 
+                    // if not, wait for either shutdown signal, wakeup signal, or drain interval timeout
+                    if wakeup_drain_rx.borrow().clone() {
+                        wakeup_drain_tx.send(false).unwrap_or_else(
+                            |e| { println!("[!Error] Failed to reset wakeup drain signal: {}", e); }
+                        );
+                    }
+                    else {
                         tokio::select! {
                             _ = shutdown_rx.changed() => {
                                 break 'outer;
                             }
+                            _ = wakeup_drain_rx.changed() => {
+                                wakeup_drain_tx.send(false).unwrap_or_else(
+                                    |e| { println!("[!Error] Failed to reset wakeup drain signal: {}", e); }
+                                );
+                            }
                             _ = tokio::time::sleep(drain_interval) => {}
                         }
+                    }
+
+                    for worker in &workers {
+                        if shutdown_rx.borrow().clone() { break 'outer; }
                         if let Err(e) = worker.drain(path.clone()).await {
                             println!("[!Error] Failed to drain logs from worker: {}",  e);
                         }
