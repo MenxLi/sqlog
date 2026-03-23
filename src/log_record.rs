@@ -131,12 +131,12 @@ pub async fn drain_database(src_path: &str, dst_path: &str) -> Result<()> {
     let delete_sql = "DELETE FROM src_db.logs";
     let detach_sql = "DETACH DATABASE src_db";
     conn.call(move |conn| -> rusqlite::Result<()> {
-        conn.execute_batch(&[
-            &attach_sql,
-            drain_sql,
-            delete_sql,
-            detach_sql,
-        ].join(";\n"))?;
+        conn.execute_batch(&attach_sql)?;
+        let tx = conn.transaction()?;
+        tx.execute(drain_sql, [])?;
+        tx.execute(delete_sql, [])?;
+        tx.commit()?;
+        conn.execute_batch(detach_sql)?;
         Ok(())
     })
     .await?;
