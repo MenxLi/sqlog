@@ -1,37 +1,11 @@
 use std::path::PathBuf;
 use tokio::sync::{mpsc, Mutex, watch};
 use std::sync::Arc;
-use std::sync::atomic;
 use anyhow::Result;
 use super::log_record::{
     LogRecord, LogType, init_database
 };
 use super::log_worker::{LogWorker, WorkerState};
-
-struct AtomicInstant {
-    base: std::time::Instant,
-    elapsed: atomic::AtomicU64,
-}
-
-impl AtomicInstant {
-    fn new() -> Self {
-        Self {
-            base: std::time::Instant::now(),
-            elapsed: atomic::AtomicU64::new(0),
-        }
-    }
-
-    fn store_now(&self) {
-        let now = std::time::Instant::now();
-        let elapsed = now.duration_since(self.base).as_millis() as u64;
-        self.elapsed.store(elapsed, atomic::Ordering::SeqCst);
-    }
-
-    fn load(&self) -> std::time::Instant {
-        let elapsed = self.elapsed.load(atomic::Ordering::SeqCst);
-        self.base + std::time::Duration::from_millis(elapsed)
-    }
-}
 
 pub struct LogLiteConfig {
 
@@ -45,20 +19,19 @@ pub struct LogLiteConfig {
     /// since flushes will be triggered by buffer size anyway
     pub flush_interval: std::time::Duration,
 
-    /// how often (at most) the drain loop should check for draining,
+    /// how often the drain loop should force drain logs to parent database,
     /// can be set to a large value since drains will be triggered by internal signals
     pub drain_interval: std::time::Duration,    
 }
 
 pub struct LogLite {
-    pub path: PathBuf,
+    path: PathBuf,
     tx: mpsc::Sender<LogRecord>,
     shutdown_tx: watch::Sender<bool>, 
     workers: Vec<Arc<LogWorker>>,
     worker_handles: Vec<tokio::task::JoinHandle<()>>,
     worker_daemon_handles: Vec<tokio::task::JoinHandle<()>>,
     drain_daemon_handle: tokio::task::JoinHandle<()>, 
-    last_log_time: AtomicInstant,
 }
 
 impl LogLite {
@@ -91,6 +64,7 @@ impl LogLite {
                     shutdown_rx: shutdown_rx.clone(),
                     wakeup_drain_tx: wakeup_drain_tx.clone(),
                     rx: rx.clone(),
+                    parent_path: Mutex::new(path.clone()),
                     path: worker_path,
                     buffer_size: config.buffer_size,
                     state: Mutex::new(
@@ -143,15 +117,9 @@ impl LogLite {
 
                     for worker in &workers {
                         if shutdown_rx.borrow().clone() { break 'outer; }
-                        if let Err(e) = worker.drain(path.clone()).await {
+                        if let Err(e) = worker.drain().await {
                             println!("[!Error] Failed to drain logs from worker: {}",  e);
                         }
-                    }
-                }
-                // final drain
-                for worker in &workers {
-                    if let Err(e) = worker.drain(path.clone()).await {
-                        println!("[!Error] Failed to drain logs from worker: {}", e);
                     }
                 }
             }
@@ -165,7 +133,6 @@ impl LogLite {
             worker_handles,
             worker_daemon_handles,
             drain_daemon_handle,
-            last_log_time: AtomicInstant::new(),
         })
     }
 
@@ -180,12 +147,7 @@ impl LogLite {
                 }
             }
         }
-        self.last_log_time.store_now();
         Ok(())
-    }
-
-    pub fn last_log_time(&self) -> std::time::Instant {
-        self.last_log_time.load()
     }
 
     /// returns true if all logs have been flushed to disk and there are no pending logs in the buffer, 

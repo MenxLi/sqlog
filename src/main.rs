@@ -34,7 +34,7 @@ struct Args {
     n_shards: usize,
 
     /// Buffer size for each shard (number of log records to buffer before flushing to disk)
-    #[arg(long, default_value_t = 1000)]
+    #[arg(long, default_value_t = 1024)]
     buffer_size: usize,
 
 }
