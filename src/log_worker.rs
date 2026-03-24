@@ -11,7 +11,7 @@ pub struct LogWorker {
     pub shutdown_rx: watch::Receiver<bool>,
     pub wakeup_drain_tx: watch::Sender<bool>,
     pub log_rx: Arc<Mutex<mpsc::Receiver<Vec::<LogRecord>>>>,
-    pub parent_path: Mutex<PathBuf>,
+    pub parent_path: Arc<Mutex<PathBuf>>,
     pub path: PathBuf,
     pub buffer_size: usize,
     pub state: Mutex<WorkerState>,
@@ -100,22 +100,35 @@ impl LogWorker {
         }
     }
 
-    async fn flush(&self) {
+    pub async fn flush(&self) {
         let mut state = self.state.lock().await;
         if state.buffer.is_empty() { return; }
 
         let mut buffer = Vec::with_capacity(self.buffer_size);
         std::mem::swap(&mut buffer, &mut state.buffer);
 
-        if let Err(e) = insert_database(&self.path.to_string_lossy(), buffer).await {
-            println!("[!Error] Failed to flush logs to database {}: {}", self.path.display(), e);
-        }
-        state.drained = false;
-        self.wakeup_drain_tx.send(true).unwrap_or_else(
-            |e| { println!("[!Error] Failed to send wakeup drain signal: {}", e); }
-        );
+        // first try directly flush to parent database
+        if let Ok(parent_db) = self.parent_path.try_lock() {
+            if let Err(e) = insert_database(&parent_db.to_string_lossy(), buffer).await {
+                println!("[!Error] Failed to flush logs to parent database {}: {}", parent_db.display(), e);
+            }
+            state.last_flush = std::time::Instant::now();
+            return;
+        } 
 
-        state.last_flush = std::time::Instant::now();
+        // if parent database is currently locked (probably being drained), 
+        // flush to own database and mark as not drained, so that drain loop will know to drain this worker's database
+        else{
+            if let Err(e) = insert_database(&self.path.to_string_lossy(), buffer).await {
+                println!("[!Error] Failed to flush logs to database {}: {}", self.path.display(), e);
+            }
+            state.drained = false;
+            self.wakeup_drain_tx.send(true).unwrap_or_else(
+                |e| { println!("[!Error] Failed to send wakeup drain signal: {}", e); }
+            );
+
+            state.last_flush = std::time::Instant::now();
+        }
     }
 
     pub fn is_clear(&self) -> bool {

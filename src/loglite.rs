@@ -25,7 +25,7 @@ pub struct LogLiteConfig {
 }
 
 pub struct LogLite {
-    path: PathBuf,
+    path: Arc<Mutex<PathBuf>>,
     log_tx: mpsc::Sender<Vec::<LogRecord>>,
     shutdown_tx: watch::Sender<bool>, 
     workers: Vec<Arc<LogWorker>>,
@@ -57,6 +57,7 @@ impl LogLite {
             return Err(anyhow::anyhow!("Shard path {} is not a directory", shard_dir.display()));
         }
 
+        let shared_path = Arc::new(Mutex::new(path.clone()));
         for i in 0..config.n_shards {
             let worker_path = shard_dir.join(format!("shard{}.db", i));
             let worker = Arc::new(
@@ -64,7 +65,7 @@ impl LogLite {
                     shutdown_rx: shutdown_rx.clone(),
                     wakeup_drain_tx: wakeup_drain_tx.clone(),
                     log_rx: log_rx.clone(),
-                    parent_path: Mutex::new(path.clone()),
+                    parent_path: shared_path.clone(),
                     path: worker_path,
                     buffer_size: config.buffer_size,
                     state: Mutex::new(
@@ -126,7 +127,7 @@ impl LogLite {
         });
 
         Ok(Self {
-            path,
+            path: shared_path,
             log_tx,
             shutdown_tx,
             workers,
@@ -146,6 +147,22 @@ impl LogLite {
             }
         }
         Ok(())
+    }
+
+    /// test if any worker is doing direct flush or drain to parent database
+    pub fn is_db_idle(&self) -> bool {
+        match self.path.try_lock() {
+            Ok(_) => true,
+            Err(_) => false,
+        }
+    }
+
+    /// flush all logs in the buffer to disk, 
+    /// this is a synchronous function that will wait until all logs are flushed,
+    pub async fn flush_all(&self) {
+        for worker in &self.workers {
+            worker.flush().await;
+        }
     }
 
     /// returns true if all logs have been flushed to disk and there are no pending logs in the buffer, 

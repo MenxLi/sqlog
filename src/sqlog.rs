@@ -23,6 +23,15 @@ pub struct Sqlog {
 }
 
 pub async fn clear_unused_loggers(loggers: &mut HashMap<String, LogLite>) {
+    // flush all loggers to try some direct flushes to parent database, 
+    // which may make some loggers clear and can be removed...but not guaranteed.
+    // TODO: parallel flushes to speed up the process?
+    for logger in loggers.values() {
+        if !logger.is_clear() && logger.is_db_idle() {
+            logger.flush_all().await;
+        }
+    }
+
     let keys_to_remove = loggers.iter()
         .filter_map(|(name, logger)| {
             if logger.is_clear() {

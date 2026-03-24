@@ -3,3 +3,5 @@ Cargo.lock
 
 _test/
 logs/
+
+*.tmp.*

@@ -53,7 +53,7 @@ curl -X POST http://[service_address]/[logger_name]/log \
         "timestamp": 1741392000.123,
         "level": "info",
         "code": 1000,
-        "message": "Hello, world!",
+        "message": "Hello, world!"
     }'
 ```
 

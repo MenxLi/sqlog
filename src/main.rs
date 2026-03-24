@@ -17,7 +17,7 @@ struct Args {
     dir: String,
 
     /// Maximum number of loggers to keep in memory
-    #[arg(short, long, default_value_t = 16)]
+    #[arg(short, long, default_value_t = 8)]
     logger_capacity: usize,
 
     /// If set, the server will not print log messages to stdout (only store in files)
