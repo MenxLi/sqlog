@@ -26,7 +26,7 @@ pub struct LogLiteConfig {
 
 pub struct LogLite {
     path: PathBuf,
-    tx: mpsc::Sender<Vec::<LogRecord>>,
+    log_tx: mpsc::Sender<Vec::<LogRecord>>,
     shutdown_tx: watch::Sender<bool>, 
     workers: Vec<Arc<LogWorker>>,
     worker_handles: Vec<tokio::task::JoinHandle<()>>,
@@ -39,13 +39,13 @@ impl LogLite {
 
         init_database(&path.to_string_lossy()).await?;
 
-        let (tx, rx) = mpsc::channel(config.buffer_size);
+        let (log_tx, log_rx) = mpsc::channel(config.buffer_size);
 
         let mut workers = Vec::with_capacity(config.n_shards);
         let mut worker_handles = Vec::with_capacity(config.n_shards);
         let mut worker_daemon_handles = Vec::with_capacity(config.n_shards);
 
-        let rx = Arc::new(Mutex::new(rx));
+        let log_rx = Arc::new(Mutex::new(log_rx));
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let (wakeup_drain_tx, wakeup_drain_rx) = watch::channel(false);
 
@@ -63,7 +63,7 @@ impl LogLite {
                 LogWorker {
                     shutdown_rx: shutdown_rx.clone(),
                     wakeup_drain_tx: wakeup_drain_tx.clone(),
-                    rx: rx.clone(),
+                    log_rx: log_rx.clone(),
                     parent_path: Mutex::new(path.clone()),
                     path: worker_path,
                     buffer_size: config.buffer_size,
@@ -127,7 +127,7 @@ impl LogLite {
 
         Ok(Self {
             path,
-            tx,
+            log_tx,
             shutdown_tx,
             workers,
             worker_handles,
@@ -139,10 +139,10 @@ impl LogLite {
     pub async fn log(&self, v: LogType) -> Result<()> {
         match v {
             LogType::Single(record) => {
-                self.tx.send(vec![record]).await?;
+                self.log_tx.send(vec![record]).await?;
             }
             LogType::Batch(batch) => {
-                self.tx.send(batch.to_records()).await?;
+                self.log_tx.send(batch.to_records()).await?;
             }
         }
         Ok(())
@@ -160,7 +160,7 @@ impl LogLite {
     }
 
     pub async fn close(self) {
-        drop(self.tx);
+        drop(self.log_tx);
 
         for handle in self.worker_handles {
             let _ = handle.await;

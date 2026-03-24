@@ -10,7 +10,7 @@ use super::log_record::{
 pub struct LogWorker {
     pub shutdown_rx: watch::Receiver<bool>,
     pub wakeup_drain_tx: watch::Sender<bool>,
-    pub rx: Arc<Mutex<mpsc::Receiver<Vec::<LogRecord>>>>,
+    pub log_rx: Arc<Mutex<mpsc::Receiver<Vec::<LogRecord>>>>,
     pub parent_path: Mutex<PathBuf>,
     pub path: PathBuf,
     pub buffer_size: usize,
@@ -45,7 +45,7 @@ impl LogWorker {
     pub async fn run(&self) {
         loop {
             let record = {
-                let mut rx = self.rx.lock().await;
+                let mut rx = self.log_rx.lock().await;
                 rx.recv().await
             };
 
