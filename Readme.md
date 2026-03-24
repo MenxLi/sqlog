@@ -2,7 +2,7 @@
 
 Fast logging server backed by sharded SQLite.
 
-Handles up to 100k writes/sec at roughly 10 ms latency.
+Handles 100k writes/sec at roughly 10 ms latency.
 
 <details>
 <summary>
@@ -22,13 +22,13 @@ Completed stress test
   successful HTTP requests: 50000
   failed HTTP requests:     0
   total log records:        400000
-  total duration:           3.094s
-  HTTP throughput:          16160.64 req/s
-  record throughput:        129285.10 records/s
+  total duration:           2.735s
+  HTTP throughput:          18284.09 req/s
+  record throughput:        146272.76 records/s
   latency min:              0.62 ms
-  latency p50:              4.00 ms
-  latency p95:              27.30 ms
-  latency max:              111.15 ms
+  latency p50:              4.58 ms
+  latency p95:              16.55 ms
+  latency max:              73.62 ms
 ```
 
 </details>
