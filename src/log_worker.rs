@@ -10,7 +10,7 @@ use super::log_record::{
 pub struct LogWorker {
     pub shutdown_rx: watch::Receiver<bool>,
     pub wakeup_drain_tx: watch::Sender<bool>,
-    pub rx: Arc<Mutex<mpsc::Receiver<LogRecord>>>,
+    pub rx: Arc<Mutex<mpsc::Receiver<Vec::<LogRecord>>>>,
     pub parent_path: Mutex<PathBuf>,
     pub path: PathBuf,
     pub buffer_size: usize,
@@ -53,7 +53,7 @@ impl LogWorker {
                 Some(record) => {
                     let need_flush = {
                         let mut state = self.state.lock().await;
-                        state.buffer.push(record);
+                        state.buffer.extend(record);
                         state.buffer.len() >= self.buffer_size
                     };
                     if need_flush {

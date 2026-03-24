@@ -26,7 +26,7 @@ pub struct LogLiteConfig {
 
 pub struct LogLite {
     path: PathBuf,
-    tx: mpsc::Sender<LogRecord>,
+    tx: mpsc::Sender<Vec::<LogRecord>>,
     shutdown_tx: watch::Sender<bool>, 
     workers: Vec<Arc<LogWorker>>,
     worker_handles: Vec<tokio::task::JoinHandle<()>>,
@@ -139,12 +139,10 @@ impl LogLite {
     pub async fn log(&self, v: LogType) -> Result<()> {
         match v {
             LogType::Single(record) => {
-                self.tx.send(record).await?;
+                self.tx.send(vec![record]).await?;
             }
             LogType::Batch(batch) => {
-                for record in batch.to_records() {
-                    self.tx.send(record).await?;
-                }
+                self.tx.send(batch.to_records()).await?;
             }
         }
         Ok(())
