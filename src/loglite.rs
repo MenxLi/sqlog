@@ -2,10 +2,9 @@ use std::path::PathBuf;
 use tokio::sync::{mpsc, Mutex, watch};
 use std::sync::Arc;
 use anyhow::Result;
-use super::log_record::{
-    LogRecord, LogType, init_database
-};
+use super::log_record::{ LogRecord, LogType };
 use super::log_worker::{LogWorker, WorkerState};
+use super::sqlite_driver::SQLiteDriver;
 
 pub struct LogLiteConfig {
 
@@ -25,7 +24,8 @@ pub struct LogLiteConfig {
 }
 
 pub struct LogLite {
-    path: Arc<Mutex<PathBuf>>,
+    // lock that is held during direct flushes or drains to parent database,
+    lock: Arc<Mutex<()>>,
     log_tx: mpsc::Sender<Vec::<LogRecord>>,
     shutdown_tx: watch::Sender<bool>, 
     workers: Vec<Arc<LogWorker>>,
@@ -37,7 +37,7 @@ pub struct LogLite {
 impl LogLite {
     pub async fn spawn(path: PathBuf, config: &LogLiteConfig) -> Result<Self> {
 
-        init_database(&path.to_string_lossy()).await?;
+        // init_database(&path.to_string_lossy()).await?;
 
         let (log_tx, log_rx) = mpsc::channel(config.buffer_size);
 
@@ -57,7 +57,7 @@ impl LogLite {
             return Err(anyhow::anyhow!("Shard path {} is not a directory", shard_dir.display()));
         }
 
-        let shared_path = Arc::new(Mutex::new(path.clone()));
+        let lock = Arc::new(Mutex::new(()));
         for i in 0..config.n_shards {
             let worker_path = shard_dir.join(format!("shard{}.db", i));
             let worker = Arc::new(
@@ -65,14 +65,16 @@ impl LogLite {
                     shutdown_rx: shutdown_rx.clone(),
                     wakeup_drain_tx: wakeup_drain_tx.clone(),
                     log_rx: log_rx.clone(),
-                    parent_path: shared_path.clone(),
-                    path: worker_path,
+                    lock: lock.clone(),
+                    driver: SQLiteDriver::init(
+                        &path.to_string_lossy(),
+                        &worker_path.to_string_lossy(), 
+                    ).await?,
                     buffer_size: config.buffer_size,
                     state: Mutex::new(
                         WorkerState::new(config.buffer_size)
                     ),
                 }
-                .init().await?
             );
 
             let _worker = worker.clone();
@@ -127,7 +129,7 @@ impl LogLite {
         });
 
         Ok(Self {
-            path: shared_path,
+            lock,
             log_tx,
             shutdown_tx,
             workers,
@@ -151,7 +153,7 @@ impl LogLite {
 
     /// test if any worker is doing direct flush or drain to parent database
     pub fn is_db_idle(&self) -> bool {
-        match self.path.try_lock() {
+        match self.lock.try_lock() {
             Ok(_) => true,
             Err(_) => false,
         }
@@ -195,6 +197,17 @@ impl LogLite {
 
         self.drain_daemon_handle.await.ok();
 
+        for worker in self.workers {
+            match std::sync::Arc::try_unwrap(worker) {
+                Ok(worker) => {
+                    worker.close().await.ok();
+                }
+                Err(_) => {
+                    // should not happen...
+                    println!("[!Error] Failed to unwrap worker Arc, some resources may not be released properly");
+                }
+            }
+        }
     }
 
 }

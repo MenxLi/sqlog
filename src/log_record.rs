@@ -1,5 +1,3 @@
-use anyhow::Result;
-use tokio_rusqlite::{rusqlite, params};
 
 #[derive(serde::Deserialize, Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
@@ -78,69 +76,6 @@ impl LogRecord {
 
         format!("[{}] [{} ({})]: {}", time_str, level_str, self.code, self.message)
     }
-}
-
-pub async fn init_database(path: &str) -> Result<()> {
-    let conn = tokio_rusqlite::Connection::open(path).await?;
-    let init_sql = r#"
-    PRAGMA JOURNAL_MODE = MEMORY;
-    CREATE TABLE IF NOT EXISTS logs (
-        idx INTEGER PRIMARY KEY AUTOINCREMENT,
-        timestamp REAL NOT NULL,
-        level INTEGER NOT NULL,
-        code INTEGER NOT NULL,
-        message TEXT NOT NULL
-    );"#;
-    conn.call(|conn| conn.execute_batch(init_sql)).await?;
-    Ok(())
-}
-
-pub async fn insert_database(path: &str, records: Vec<LogRecord>) -> Result<()> {
-    let conn = tokio_rusqlite::Connection::open(path).await?;
-    let insert_sql = "INSERT INTO logs (timestamp, level, code, message) VALUES (?, ?, ?, ?)";
-    conn.call(move |conn| -> rusqlite::Result<()> {
-        let tx = conn.transaction()?;
-        {
-            let mut stmt = tx.prepare(insert_sql)?;
-            for record in records {
-                stmt.execute(params![
-                    record.timestamp,
-                    record.level as i32,
-                    record.code,
-                    record.message,
-                ])?;
-            }
-        }
-        tx.commit()?;
-        Ok(())
-    })
-    .await?;
-    Ok(())
-}
-
-
-/// Drains all log records from the source database into the destination database, 
-pub async fn drain_database(src_path: &str, dst_path: &str) -> Result<()> {
-    let conn = tokio_rusqlite::Connection::open(dst_path).await?;
-    let attach_sql = format!("ATTACH DATABASE '{}' AS src_db", src_path);
-    let drain_sql = "
-        INSERT INTO logs (timestamp, level, code, message)
-        SELECT timestamp, level, code, message FROM src_db.logs
-        ORDER BY idx ASC
-    ";
-    let delete_sql = "DELETE FROM src_db.logs";
-    let detach_sql = "DETACH DATABASE src_db";
-    conn.call(move |conn| -> rusqlite::Result<()> {
-        conn.execute_batch(&attach_sql)?;
-        let tx = conn.transaction()?;
-        tx.execute(drain_sql, [])?;
-        tx.execute(delete_sql, [])?;
-        tx.commit()?;
-        conn.execute_batch(detach_sql)?;
-        Ok(())
-    })
-    .await?;
-    Ok(())
 }
 
 /// An intermidiate struct for deserializing log batches from JSON, 

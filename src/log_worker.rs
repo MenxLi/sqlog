@@ -1,18 +1,15 @@
-use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{watch, mpsc, Mutex};
 use anyhow::Result;
-use super::log_record::{
-    LogRecord, 
-    init_database, insert_database, drain_database
-};
+use super::log_record::LogRecord; 
+use super::sqlite_driver::{DBTarget, SQLiteDriver};
 
 pub struct LogWorker {
     pub shutdown_rx: watch::Receiver<bool>,
     pub wakeup_drain_tx: watch::Sender<bool>,
     pub log_rx: Arc<Mutex<mpsc::Receiver<Vec::<LogRecord>>>>,
-    pub parent_path: Arc<Mutex<PathBuf>>,
-    pub path: PathBuf,
+    pub lock: Arc<Mutex<()>>,
+    pub driver: SQLiteDriver,
     pub buffer_size: usize,
     pub state: Mutex<WorkerState>,
 }
@@ -34,13 +31,6 @@ impl WorkerState {
 }
 
 impl LogWorker {
-    pub async fn init( self, ) -> Result<Self> {
-        if let Err(e) = init_database(&self.path.to_string_lossy()).await {
-            println!("[!Error] Failed to initialize database {}: {}", self.path.display(), e);
-            return Err(anyhow::anyhow!(e));
-        }
-        Ok(self)
-    }
 
     pub async fn run(&self) {
         loop {
@@ -79,8 +69,8 @@ impl LogWorker {
         if state.drained {
             return Ok(())
         }
-        let parent_path = self.parent_path.lock().await;
-        drain_database(&self.path.to_string_lossy(), &parent_path.to_string_lossy()).await?;
+        let _lock = self.lock.lock().await;
+        self.driver.drain_shard_to_main().await?;
         state.drained = true;
         Ok(())
     }
@@ -108,9 +98,9 @@ impl LogWorker {
         std::mem::swap(&mut buffer, &mut state.buffer);
 
         // first try directly flush to parent database
-        if let Ok(parent_db) = self.parent_path.try_lock() {
-            if let Err(e) = insert_database(&parent_db.to_string_lossy(), buffer).await {
-                println!("[!Error] Failed to flush logs to parent database {}: {}", parent_db.display(), e);
+        if let Ok(_lock) = self.lock.try_lock() {
+            if let Err(e) = self.driver.insert_records(DBTarget::Main, buffer).await {
+                println!("[!Error] Failed to flush logs to parent database {}: {}", self.driver.main_db_path, e);
             }
             state.last_flush = std::time::Instant::now();
             return;
@@ -119,8 +109,8 @@ impl LogWorker {
         // if parent database is currently locked (probably being drained), 
         // flush to own database and mark as not drained, so that drain loop will know to drain this worker's database
         else{
-            if let Err(e) = insert_database(&self.path.to_string_lossy(), buffer).await {
-                println!("[!Error] Failed to flush logs to database {}: {}", self.path.display(), e);
+            if let Err(e) = self.driver.insert_records(DBTarget::Shard, buffer).await {
+                println!("[!Error] Failed to flush logs to shard database {}: {}", self.driver.shard_db_path, e);
             }
             state.drained = false;
             self.wakeup_drain_tx.send(true).unwrap_or_else(
@@ -137,6 +127,11 @@ impl LogWorker {
         } else {
             false
         }
+    }
+
+    pub async fn close(self) -> Result<()> {
+        self.driver.close().await?;
+        Ok(())
     }
 
 }
