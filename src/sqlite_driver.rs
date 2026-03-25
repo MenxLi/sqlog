@@ -23,6 +23,84 @@ impl DBTarget {
 }
 
 impl SQLiteDriver {
+    async fn warn_if_main_unhealthy(conn: &tokio_rusqlite::Connection) {
+        let main_check = conn
+            .call(|conn| -> rusqlite::Result<String> {
+                conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+            })
+            .await;
+
+        let main_is_healthy = main_check
+            .as_ref()
+            .map(|status| status.trim().eq_ignore_ascii_case("ok"))
+            .unwrap_or(false);
+
+        if !main_is_healthy {
+            match &main_check {
+                Ok(status) => {
+                    eprintln!(
+                        "[Warn] Main DB integrity check returned '{}'. Keeping startup non-destructive.",
+                        status
+                    );
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[Warn] Main DB integrity check failed ({}). Keeping startup non-destructive.",
+                        err
+                    );
+                }
+            }
+        }
+    }
+
+    async fn recover_shard_if_unhealthy(conn: &tokio_rusqlite::Connection) -> anyhow::Result<()> {
+        let shard_check = conn
+            .call(|conn| -> rusqlite::Result<String> {
+                conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+            })
+            .await;
+
+        let shard_is_healthy = shard_check
+            .as_ref()
+            .map(|status| status.trim().eq_ignore_ascii_case("ok"))
+            .unwrap_or(false);
+
+        if !shard_is_healthy {
+            match &shard_check {
+                Ok(status) => {
+                    eprintln!(
+                        "[Warn] Shard integrity check returned '{}'. Rebuilding shard logs table.",
+                        status
+                    );
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[Warn] Shard integrity check failed ({}). Rebuilding shard logs table.",
+                        err
+                    );
+                }
+            }
+
+            conn.call(|conn| {
+                conn.execute_batch(
+                    r#"
+                    DROP TABLE IF EXISTS logs;
+                    CREATE TABLE IF NOT EXISTS logs (
+                        idx INTEGER PRIMARY KEY AUTOINCREMENT,
+                        timestamp REAL NOT NULL,
+                        level INTEGER NOT NULL,
+                        code INTEGER NOT NULL,
+                        message TEXT NOT NULL
+                    );
+                    "#,
+                )
+            })
+            .await?;
+        }
+
+        Ok(())
+    }
+
     pub async fn init(
         main_db_path: &str,
         shard_db_path: &str,
@@ -31,6 +109,9 @@ impl SQLiteDriver {
         let drain_conn = tokio_rusqlite::Connection::open(main_db_path).await?;
         let main_conn = tokio_rusqlite::Connection::open(main_db_path).await?;
         let shard_conn = tokio_rusqlite::Connection::open(shard_db_path).await?;
+
+        Self::warn_if_main_unhealthy(&main_conn).await;
+        Self::recover_shard_if_unhealthy(&shard_conn).await?;
 
         let attach_sql = format!("ATTACH DATABASE '{}' AS shard_db", shard_db_path);
         drain_conn.call(move |conn| {
@@ -54,7 +135,9 @@ impl SQLiteDriver {
 
         main_conn.call(move |conn| {
             conn.execute_batch(
-                r#" PRAGMA main.cache_size = -10000; "#
+                r#" 
+                PRAGMA cache_size = -10000; 
+                "#
             )
         }).await?;
 
@@ -71,7 +154,7 @@ impl SQLiteDriver {
         drain_conn.call(move |conn| {
             conn.execute_batch(
                 r#" 
-                PRAGMA cache_size = -20000; 
+                PRAGMA cache_size = -10000; 
                 PRAGMA journal_mode = MEMORY;
                 "#
             )
