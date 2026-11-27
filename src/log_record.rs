@@ -5,6 +5,7 @@
 pub enum LogLevel {
     Debug = 0, 
     Info = 1,
+    #[serde(alias = "warning")]
     Warn = 2,
     Error = 3,
     Fatal = 4,
