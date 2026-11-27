@@ -34,6 +34,15 @@ Completed stress test
 </details>
 
 ## Usage
+
+```sh
+# build the project
+cargo build --release
+
+# run the server
+./target/release/sqlog
+```
+
 - Use `--help` to see all config options.
 - The app support multiple loggers, each identified by name in the URL path. Each logger writes to its own SQLite database file.
 - Each log can be associated with an integer categorical code.
@@ -64,14 +73,44 @@ curl -X POST http://[service_address]/[logger_name]/log_batch \
     -H "Content-Type: application/json" \
     -H "Authorization: Bearer [token]" \
     -d '{
-        "levels": ["info", "warn"],
+        "levels": ["info", "warning"],
         "messages": ["service started", "high memory usage"]
     }'
 ```
 
+## Body arguments
 
+For single log entry, the body should be a JSON object with the following fields:
 
+| Field     | Type    | Required | Default       | Description |
+|-----------|---------|----------|---------------|-------------|
+| message   | string  | Yes      | —             | The log message. |
+| level     | string  | No       | `"info"`      | The log level ("debug", "info", "warn/warning", "error", "fatal"). |
+| code      | integer | No       | `0`           | An integer categorical code associated with the log entry (`i32`). |
+| timestamp | number  | No       | current time  | The timestamp of the log entry in seconds since the epoch (`f64`). |
 
+For batch log entry, the body is the plural form of the single log entries (`messages`, `levels`, `codes`, `timestamps`), 
+with each field being an array of values. The arrays should have the same length, representing multiple log entries.
 
+## Data storage 
 
+Each logger writes its logs to a separate SQLite database file. 
+The database schema includes a table for log entries with columns corresponding to the fields described above: 
 
+```sql
+CREATE TABLE logs (
+    idx INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp REAL NOT NULL,
+    level INTEGER NOT NULL,
+    code INTEGER NOT NULL,
+    message TEXT NOT NULL
+);
+```
+The level-name mapping:
+```
+0 = "debug"
+1 = "info"
+2 = "warn"
+3 = "error"
+4 = "fatal"
+```
