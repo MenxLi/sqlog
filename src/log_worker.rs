@@ -96,19 +96,21 @@ impl LogWorker {
 
         let mut buffer = Vec::with_capacity(self.buffer_size);
         std::mem::swap(&mut buffer, &mut state.buffer);
+        let buffer = Arc::new(buffer);
 
         // first try directly flush to parent database
+        let mut direct_flushed = false;
         if let Ok(_lock) = self.lock.try_lock() {
-            if let Err(e) = self.driver.insert_records(DBTarget::Main, buffer).await {
-                println!("[!Error] Failed to flush logs to parent database {}: {}", self.driver.main_db_path, e);
-            }
-            state.last_flush = std::time::Instant::now();
-            return;
-        } 
+            match self.driver.insert_records(DBTarget::Main, Arc::clone(&buffer)).await {
+                Ok(()) => direct_flushed = true,
 
-        // if parent database is currently locked (probably being drained), 
-        // flush to own database and mark as not drained, so that drain loop will know to drain this worker's database
-        else{
+                // since we hold the global lock, 
+                // failure here likely means external lock or other issues.
+                Err(e) => println!("[Warn] Failed to flush logs to parent database {}: {}. Falling back to shard.", self.driver.main_db_path, e),
+            }
+        }
+        // when fail, flush to shard and mark drain flag
+        if !direct_flushed {
             if let Err(e) = self.driver.insert_records(DBTarget::Shard, buffer).await {
                 println!("[!Error] Failed to flush logs to shard database {}: {}", self.driver.shard_db_path, e);
             }
@@ -116,9 +118,9 @@ impl LogWorker {
             self.wakeup_drain_tx.send(true).unwrap_or_else(
                 |e| { println!("[!Error] Failed to send wakeup drain signal: {}", e); }
             );
-
-            state.last_flush = std::time::Instant::now();
         }
+
+        state.last_flush = std::time::Instant::now();
     }
 
     pub fn is_clear(&self) -> bool {

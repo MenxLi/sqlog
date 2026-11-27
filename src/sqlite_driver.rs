@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use tokio_rusqlite::{rusqlite, params};
 use super::log_record::LogRecord;
 
@@ -169,7 +170,7 @@ impl SQLiteDriver {
         })
     }
 
-    pub async fn insert_records(&self, target: DBTarget, records: Vec<LogRecord>) -> anyhow::Result<()> {
+    pub async fn insert_records(&self, target: DBTarget, records: Arc<Vec<LogRecord>>) -> anyhow::Result<()> {
         let insert_sql = r" INSERT INTO logs (timestamp, level, code, message) VALUES (?, ?, ?, ?)";
         let conn = match target {
             DBTarget::Main => &self.main_conn,
@@ -179,7 +180,7 @@ impl SQLiteDriver {
             let tx = c.transaction()?;
             {
                 let mut stmt = tx.prepare(&insert_sql)?;
-                for record in records {
+                for record in records.iter() {
                     stmt.execute(params![
                         record.timestamp,
                         record.level as i32,
