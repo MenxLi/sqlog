@@ -159,26 +159,9 @@ impl LogLite {
         }
     }
 
-    /// flush all logs in the buffer to disk, 
-    /// this is a synchronous function that will wait until all logs are flushed,
-    pub async fn flush_all(&self) {
-        for worker in &self.workers {
-            worker.flush().await;
-        }
-    }
-
-    /// returns true if all logs have been flushed to disk and there are no pending logs in the buffer, 
-    /// **this function should be called when `log` is not being called anymore**
-    pub fn is_clear(&self) -> bool {
-        for worker in &self.workers {
-            if !worker.is_clear() {
-                return false;
-            }
-        }
-        true
-    }
-
+    /// Flush and close the logger.
     pub async fn close(self) {
+        // this trigger worker flush
         drop(self.log_tx);
 
         for handle in self.worker_handles {

@@ -18,33 +18,19 @@ pub struct SqlogConfig {
 #[derive(Clone)]
 pub struct Sqlog {
     config: Arc<SqlogConfig>,
-    loggers: Arc<Mutex<HashMap<String, LogLite>>>,
+    loggers: Arc<Mutex<HashMap<String, Arc<LogLite>>>>,
     stat: Arc<std::sync::Mutex<StatCounter>>,
 }
 
-pub async fn clear_unused_loggers(loggers: &mut HashMap<String, LogLite>) {
-    // flush all loggers to try some direct flushes to parent database, 
-    // which may make some loggers clear and can be removed...but not guaranteed.
-    // TODO: parallel flushes to speed up the process?
-    for logger in loggers.values() {
-        if !logger.is_clear() && logger.is_db_idle() {
-            logger.flush_all().await;
-        }
-    }
-
-    let keys_to_remove = loggers.iter()
-        .filter_map(|(name, logger)| {
-            if logger.is_clear() {
-                Some(name.clone())
-            } else {
-                None
-            }
-        })
-        .collect::<Vec<_>>();
-
-    for key in keys_to_remove {
-        if let Some(logger) = loggers.remove(&key) {
-            logger.close().await;
+pub async fn clear_unused_loggers(loggers: &mut HashMap<String, Arc<LogLite>>) {
+    // map lock held by caller, so no new clone can appear, 
+    // hence into_inner on each extracted Arc should not fail.
+    let mut evicted = loggers.extract_if(
+        |_, logger| Arc::strong_count(logger) == 1 && logger.is_db_idle(),
+    );
+    while let Some((_, logger)) = evicted.next() {
+        if let Some(inner) = Arc::into_inner(logger) {
+            inner.close().await;
         }
     }
 }
@@ -92,29 +78,41 @@ impl Sqlog {
             std::io::stdout().flush().unwrap();
         }
 
-        let mut loggers = self.loggers.lock().await;
-        if let Some(logger) = loggers.get(logger_name) {
-            logger.log(value).await.unwrap();
-        } else {
-            if loggers.len() >= self.config.max_loggers {
-                clear_unused_loggers(&mut loggers).await;
-                if loggers.len() >= self.config.max_loggers {
-                    return Err(anyhow::anyhow!("Maximum number of loggers reached and no unused loggers to clear"));
-                }
-            }
+        let logger = {
+            let mut loggers = self.loggers.lock().await;
 
-            let logger_path = self.config.logdir.join(format!("{}.db", logger_name));
-            let logger = LogLite::spawn(logger_path, &self.config.logger_config).await.unwrap();
-            logger.log(value).await?;
-            loggers.insert(logger_name.to_string(), logger);
-        }
+            // fast path: logger already exists in the map
+            if let Some(existing) = loggers.get(logger_name) {
+                Arc::clone(existing)
+            } 
+            // slow path: logger not found, create a new one
+            else {
+                if loggers.len() >= self.config.max_loggers {
+                    clear_unused_loggers(&mut loggers).await;
+                    if loggers.len() >= self.config.max_loggers {
+                        return Err(anyhow::anyhow!("Maximum number of loggers reached and no unused loggers to clear"));
+                    }
+                }
+
+                let logger_path = self.config.logdir.join(format!("{}.db", logger_name));
+                let logger = Arc::new(LogLite::spawn(logger_path, &self.config.logger_config).await?);
+                loggers.insert(logger_name.to_string(), Arc::clone(&logger));
+                logger
+            }
+        };
+
+        logger.log(value).await?;
         Ok(())
     }
 
     pub async fn close_all(&self) {
         let mut loggers = self.loggers.lock().await;
         for (_, logger) in loggers.drain() {
-            logger.close().await;
+            if let Some(logger) = Arc::into_inner(logger) {
+                logger.close().await;
+            } else {
+                println!("[!Error] Failed to unwrap logger Arc, some resources may not be released properly");
+            }
         }
     }
 }

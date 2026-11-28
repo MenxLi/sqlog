@@ -123,14 +123,6 @@ impl LogWorker {
         state.last_flush = std::time::Instant::now();
     }
 
-    pub fn is_clear(&self) -> bool {
-        if let Ok(state) = self.state.try_lock() {
-            state.buffer.is_empty() && state.drained
-        } else {
-            false
-        }
-    }
-
     pub async fn close(self) -> Result<()> {
         self.driver.close().await?;
         Ok(())
