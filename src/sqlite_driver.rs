@@ -24,33 +24,25 @@ impl DBTarget {
 }
 
 impl SQLiteDriver {
-    async fn warn_if_main_unhealthy(conn: &tokio_rusqlite::Connection) {
-        let main_check = conn
+    /// Full-scan health check of the main DB: 
+    /// expensive, so call it once per logger.
+    /// Only warns, never repairs.
+    pub async fn check_main_db(&self) {
+        let check = self
+            .main_conn
             .call(|conn| -> rusqlite::Result<String> {
                 conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
             })
             .await;
 
-        let main_is_healthy = main_check
-            .as_ref()
-            .map(|status| status.trim().eq_ignore_ascii_case("ok"))
-            .unwrap_or(false);
-
-        if !main_is_healthy {
-            match &main_check {
-                Ok(status) => {
-                    eprintln!(
-                        "[Warn] Main DB integrity check returned '{}'. Keeping startup non-destructive.",
-                        status
-                    );
-                }
-                Err(err) => {
-                    eprintln!(
-                        "[Warn] Main DB integrity check failed ({}). Keeping startup non-destructive.",
-                        err
-                    );
-                }
-            }
+        match check {
+            Ok(status) if status.trim().eq_ignore_ascii_case("ok") => {}
+            Ok(status) => eprintln!(
+                "[Warn] Main DB integrity check returned '{status}'. Keeping startup non-destructive."
+            ),
+            Err(err) => eprintln!(
+                "[Warn] Main DB integrity check failed ({err}). Keeping startup non-destructive."
+            ),
         }
     }
 
@@ -111,7 +103,7 @@ impl SQLiteDriver {
         let main_conn = tokio_rusqlite::Connection::open(main_db_path).await?;
         let shard_conn = tokio_rusqlite::Connection::open(shard_db_path).await?;
 
-        Self::warn_if_main_unhealthy(&main_conn).await;
+        // the main-DB check is the caller's job: it would run once per shard here
         Self::recover_shard_if_unhealthy(&shard_conn).await?;
 
         let attach_sql = format!("ATTACH DATABASE '{}' AS shard_db", shard_db_path);
