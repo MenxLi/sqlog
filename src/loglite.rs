@@ -90,7 +90,6 @@ impl LogLite {
         }
 
         let drain_daemon_handle = tokio::spawn({
-            let path = path.clone();
             let workers = workers.clone();
             let drain_interval = config.drain_interval.clone();
             async move {
