@@ -132,6 +132,16 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(&args.addr).await
         .expect("Failed to bind to address");
 
+    tokio::spawn({
+        let sqlog = state.sqlog.clone();
+        async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                sqlog.print_stats();
+            }
+        }
+    });
+
     println!("Server running on http://{}", args.addr);
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal()).await

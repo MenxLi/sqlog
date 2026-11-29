@@ -48,6 +48,13 @@ impl Sqlog {
         }
     }
 
+    pub fn print_stats(&self) {
+        let mut stat = self.stat.lock().unwrap();
+        let time_str = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        stat.update(None);
+        println!("[{}] {}", time_str, stat.fmt());
+    }
+
     pub async fn log(&self, logger_name: &str, value: LogType) -> Result<()> {
         if logger_name.contains('/') || logger_name.contains('\\') || logger_name.contains("..") {
             return Err(anyhow::anyhow!("Invalid logger name: {}", logger_name));
@@ -55,7 +62,7 @@ impl Sqlog {
 
         {
             let mut stat = self.stat.lock().unwrap();
-            stat.update(&value);
+            stat.update(Some(&value));
         }
 
         if self.config.verbose {
@@ -70,12 +77,6 @@ impl Sqlog {
                     println!("{}", output);
                 }
             }
-        }
-
-        {
-            print!("\r{}\r", self.stat.lock().unwrap().fmt());
-            use std::io::Write;
-            std::io::stdout().flush().unwrap();
         }
 
         let logger = {

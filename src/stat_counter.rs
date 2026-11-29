@@ -59,7 +59,7 @@ impl StatCounter {
         let elapsed = self.request_last_update.elapsed().as_secs_f64();
         if elapsed >= REQUEST_UPDATE_INTERVAL_SECS {
             let sampled_rate = self.request_counter as f64 / elapsed;
-            let alpha = 1.0 - (1.0 - REQUEST_DECAY_FACTOR).powf(self.request_counter as f64);
+            let alpha = 1.0 - (1.0 - REQUEST_DECAY_FACTOR).powf(elapsed / REQUEST_UPDATE_INTERVAL_SECS);
             self.request_frequency = (1.0 - alpha) * self.request_frequency + alpha * sampled_rate;
 
             self.request_counter = 0;
@@ -67,7 +67,15 @@ impl StatCounter {
         }
     }
 
-    pub fn update(&mut self, record: &LogType) {
+    pub fn update(&mut self, record: Option<&LogType>) {
+
+        let record = match record {
+            Some(r) => r,
+            None => {
+                self.update_request_frequency(0);
+                return;
+            }
+        };
 
         match record {
             LogType::Single(record) => {
