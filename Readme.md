@@ -1,34 +1,37 @@
 # Sqlog
 
-Fast logging server backed by sharded SQLite.
+Fast logging server backed by SQLite, with concurrent write shards.
 
-Handles 100k writes/sec at roughly 10 ms latency.
+Handles 1 million records/sec at <10 ms latency.
 
 <details>
 <summary>
 Stress test.
 </summary>
 
+Below test runs on my machine with AMD Ryzen 5 7500F CPU 
+with Samsung SSD 980 under WSL2 environment.
+
 ```sh
 # start the server
-cargo r --release -- --n-shards 8 -q
+cargo r --release --bin sqlog -- --n-shards 8 -q
 ```
 
 ```sh
 # run stress test
-python scripts/stress_test.py --logger-count 4 --requests-per-logger 100_000 --workers 32 --threads-per-worker 4 --batch-size=8
-Starting stress test: base_url=http://127.0.0.1:3000 total_records=400000 http_requests=50000 workers=32 threads_per_worker=4 logger_count=4 batch_size=8
+cargo run --release --bin stress -- -c 64 --loggers 8 --records-per-logger 500000 --batch 32
 Completed stress test
-  successful HTTP requests: 50000
+  successful HTTP requests: 125000
   failed HTTP requests:     0
-  total log records:        400000
-  total duration:           2.735s
-  HTTP throughput:          18284.09 req/s
-  record throughput:        146272.76 records/s
-  latency min:              0.62 ms
-  latency p50:              4.58 ms
-  latency p95:              16.55 ms
-  latency max:              73.62 ms
+  total log records:        4000000
+  total duration:           4.002s
+  HTTP throughput:          31232 req/s
+  record throughput:        999437 records/s
+  client concurrency:       64
+  latency p50:              1.57 ms
+  latency p95:              3.82 ms
+  latency p99:              6.29 ms
+  latency max:              28.42 ms
 ```
 
 </details>
