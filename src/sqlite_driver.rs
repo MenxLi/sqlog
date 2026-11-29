@@ -24,74 +24,37 @@ impl DBTarget {
 }
 
 impl SQLiteDriver {
-    /// Full-scan health check of the main DB: 
-    /// expensive, so call it once per logger.
-    /// Only warns, never repairs.
-    pub async fn check_main_db(&self) {
-        let check = self
-            .main_conn
-            .call(|conn| -> rusqlite::Result<String> {
-                conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
-            })
-            .await;
+    /// Open a shard DB. Shards are ephemeral staging files, so they get an in-memory
+    /// journal and no fsyncs. Simply delete the file and start over when it cannot be initialised.
+    async fn open_shard(shard_db_path: &str) -> anyhow::Result<tokio_rusqlite::Connection> {
+        let init_sql = r#"
+            PRAGMA cache_size = -5000;
+            PRAGMA journal_mode = MEMORY;
+            PRAGMA synchronous = OFF;
+            CREATE TABLE IF NOT EXISTS logs (
+                idx INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp REAL NOT NULL,
+                level INTEGER NOT NULL,
+                code INTEGER NOT NULL,
+                message TEXT NOT NULL
+            );
+        "#;
 
-        match check {
-            Ok(status) if status.trim().eq_ignore_ascii_case("ok") => {}
-            Ok(status) => eprintln!(
-                "[Warn] Main DB integrity check returned '{status}'. Keeping startup non-destructive."
-            ),
-            Err(err) => eprintln!(
-                "[Warn] Main DB integrity check failed ({err}). Keeping startup non-destructive."
-            ),
-        }
-    }
-
-    async fn recover_shard_if_unhealthy(conn: &tokio_rusqlite::Connection) -> anyhow::Result<()> {
-        let shard_check = conn
-            .call(|conn| -> rusqlite::Result<String> {
-                conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
-            })
-            .await;
-
-        let shard_is_healthy = shard_check
-            .as_ref()
-            .map(|status| status.trim().eq_ignore_ascii_case("ok"))
-            .unwrap_or(false);
-
-        if !shard_is_healthy {
-            match &shard_check {
-                Ok(status) => {
-                    eprintln!(
-                        "[Warn] Shard integrity check returned '{}'. Rebuilding shard logs table.",
-                        status
-                    );
+        for attempt in 0..2 {
+            let conn = tokio_rusqlite::Connection::open(shard_db_path).await?;
+            match conn.call(|conn| conn.execute_batch(init_sql)).await {
+                Ok(()) => return Ok(conn),
+                Err(e) if attempt == 0 => {
+                    eprintln!("[Warn] Shard {shard_db_path} unusable ({e}), recreating it.");
+                    drop(conn);
+                    for suffix in ["", "-wal", "-shm"] {
+                        std::fs::remove_file(format!("{shard_db_path}{suffix}")).ok();
+                    }
                 }
-                Err(err) => {
-                    eprintln!(
-                        "[Warn] Shard integrity check failed ({}). Rebuilding shard logs table.",
-                        err
-                    );
-                }
+                Err(e) => return Err(e.into()),
             }
-
-            conn.call(|conn| {
-                conn.execute_batch(
-                    r#"
-                    DROP TABLE IF EXISTS logs;
-                    CREATE TABLE IF NOT EXISTS logs (
-                        idx INTEGER PRIMARY KEY AUTOINCREMENT,
-                        timestamp REAL NOT NULL,
-                        level INTEGER NOT NULL,
-                        code INTEGER NOT NULL,
-                        message TEXT NOT NULL
-                    );
-                    "#,
-                )
-            })
-            .await?;
         }
-
-        Ok(())
+        unreachable!()
     }
 
     pub async fn init(
@@ -101,10 +64,17 @@ impl SQLiteDriver {
 
         let drain_conn = tokio_rusqlite::Connection::open(main_db_path).await?;
         let main_conn = tokio_rusqlite::Connection::open(main_db_path).await?;
-        let shard_conn = tokio_rusqlite::Connection::open(shard_db_path).await?;
 
-        // the main-DB check is the caller's job: it would run once per shard here
-        Self::recover_shard_if_unhealthy(&shard_conn).await?;
+        // direct flushes keep the main DB durable: rollback journal, default full sync
+        main_conn.call(move |conn| {
+            conn.execute_batch(
+                r#" 
+                PRAGMA cache_size = -10000; 
+                "#
+            )
+        }).await?;
+
+        let shard_conn = Self::open_shard(shard_db_path).await?;
 
         let attach_sql = format!("ATTACH DATABASE '{}' AS shard_db", shard_db_path);
         drain_conn.call(move |conn| {
@@ -126,29 +96,12 @@ impl SQLiteDriver {
             }).await?;
         }
 
-        main_conn.call(move |conn| {
-            conn.execute_batch(
-                r#" 
-                PRAGMA cache_size = -10000; 
-                "#
-            )
-        }).await?;
-
-        shard_conn.call(move |conn| {
-            conn.execute_batch(
-                r#"
-                PRAGMA cache_size = -5000;
-                PRAGMA journal_mode = MEMORY;
-                PRAGMA synchronous = OFF;
-                "#
-            )
-        }).await?;
-
+        // the drain commit spans main and shard, so keep its rollback journal and full
+        // sync: a crash mid-drain must roll back, never corrupt the undeletable main DB
         drain_conn.call(move |conn| {
             conn.execute_batch(
                 r#" 
                 PRAGMA cache_size = -10000; 
-                PRAGMA journal_mode = MEMORY;
                 "#
             )
         }).await?;
@@ -206,6 +159,14 @@ impl SQLiteDriver {
             tx.commit()?;
             Ok(())
         }).await?;
+        Ok(())
+    }
+
+    /// Return a drained shard's space to the filesystem. 
+    /// Cheap right after drain_shard_to_main: the table is already empty, 
+    /// so VACUUM mostly just drops free pages. 
+    pub async fn shrink_shard(&self) -> anyhow::Result<()> {
+        self.shard_conn.call(|conn| conn.execute_batch("VACUUM;")).await?;
         Ok(())
     }
 

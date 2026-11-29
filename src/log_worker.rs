@@ -7,7 +7,7 @@ use super::sqlite_driver::{DBTarget, SQLiteDriver};
 pub struct LogWorker {
     pub shutdown_rx: watch::Receiver<bool>,
     pub wakeup_drain_tx: watch::Sender<bool>,
-    pub log_rx: Arc<Mutex<mpsc::Receiver<Vec::<LogRecord>>>>,
+    pub log_rx: Arc<Mutex<mpsc::Receiver<Vec<LogRecord>>>>,
     pub lock: Arc<Mutex<()>>,
     pub driver: SQLiteDriver,
     pub buffer_size: usize,
@@ -16,7 +16,6 @@ pub struct LogWorker {
 
 pub struct WorkerState {
     buffer: Vec<LogRecord>,
-    last_flush: std::time::Instant,
     drained: bool,
 }
 
@@ -24,7 +23,6 @@ impl WorkerState {
     pub fn new(expected_buffer_size: usize) -> Self {
         Self {
             buffer: Vec::with_capacity(expected_buffer_size + expected_buffer_size / 2),
-            last_flush: std::time::Instant::now(),
             drained: true,
         }
     }
@@ -78,7 +76,7 @@ impl LogWorker {
     pub async fn flush_loop(&self, min_flush_interval: std::time::Duration) {
         let mut shutdown_rx = self.shutdown_rx.clone();
         loop {
-            if shutdown_rx.borrow().clone() { break; }
+            if *shutdown_rx.borrow() { break; }
             tokio::select! {
                 _ = tokio::time::sleep(min_flush_interval) => {
                     self.flush().await;
@@ -119,11 +117,12 @@ impl LogWorker {
                 |e| { println!("[!Error] Failed to send wakeup drain signal: {}", e); }
             );
         }
-
-        state.last_flush = std::time::Instant::now();
     }
 
     pub async fn close(self) -> Result<()> {
+        // run() already drained, so the shard is empty and VACUUM just returns its
+        // pages; doing it here keeps the shrink out of the drain's locked section
+        self.driver.shrink_shard().await.ok();
         self.driver.close().await?;
         Ok(())
     }

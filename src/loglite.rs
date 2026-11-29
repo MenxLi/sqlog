@@ -89,10 +89,6 @@ impl LogLite {
             workers.push(worker);
         }
 
-        if let Some(first) = workers.first() {
-            first.driver.check_main_db().await;
-        }
-
         let drain_daemon_handle = tokio::spawn({
             let path = path.clone();
             let workers = workers.clone();
