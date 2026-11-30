@@ -125,3 +125,10 @@ The level-name mapping:
 3 = "error"
 4 = "fatal"
 ```
+
+## File descriptor limits
+
+Every shard keeps its SQLite connections open, so the server needs roughly `loggers x n_shards x 3` file descriptors. 
+<!--(each shard database is opened twice — by its own connection and ATTACHed to the main one — plus the main database), plus one per client socket. -->
+On some platforms, e.g. macOS limits a process to 256 by default, which makes database writes fail with `unable to open database file` under load. 
+Run `ulimit -n 4096` there before starting the server.
