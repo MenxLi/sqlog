@@ -19,22 +19,30 @@ cargo r --release --bin sqlog -- --n-shards 8 -q
 
 ```sh
 # run stress test
-cargo run --release --bin stress -- -c 64 --loggers 8 --records-per-logger 500000 --batch 32
+cargo r --release --bin stress -- -c 64 --loggers 8 --records-per-logger 500000 --batch 32
 Completed stress test
   successful HTTP requests: 125000
   failed HTTP requests:     0
   total log records:        4000000
-  total duration:           4.002s
-  HTTP throughput:          31232 req/s
-  record throughput:        999437 records/s
+  total duration:           3.506s
+  HTTP throughput:          35652 req/s
+  record throughput:        1140879 records/s
   client concurrency:       64
-  latency p50:              1.57 ms
-  latency p95:              3.82 ms
-  latency p99:              6.29 ms
-  latency max:              28.42 ms
+  latency p50:              1.36 ms
+  latency p95:              3.18 ms
+  latency p99:              5.18 ms
+  latency max:              25.24 ms
 ```
 
 </details>
+
+## How does it work?
+
+Sqlog separates accepting logs from storing them:
+
+- Requests are acknowledged as soon as logs are queued in memory, so the HTTP path never waits for disk.
+- Sharded workers drain the queue in the background, writing to SQLite concurrently in large batches so commit costs are amortized.
+- When the main database is busy, batches are parked in ephemeral shard files and merged back when it frees up, so writers never block each other.
 
 ## Usage
 
