@@ -7,6 +7,7 @@ use anyhow::Result;
 use super::log_record::{LogType};
 use super::loglite::{LogLite, LogLiteConfig};
 use super::stat_counter::StatCounter;
+use super::error::AppError;
 
 pub struct SqlogConfig {
     pub logdir: PathBuf,
@@ -55,9 +56,10 @@ impl Sqlog {
         println!("[{}] {}", time_str, stat.fmt());
     }
 
-    pub async fn log(&self, logger_name: &str, value: LogType) -> Result<()> {
+    pub async fn log(&self, logger_name: &str, value: LogType) -> Result<(), AppError> {
         if logger_name.contains('/') || logger_name.contains('\\') || logger_name.contains("..") {
-            return Err(anyhow::anyhow!("Invalid logger name: {}", logger_name));
+            return Err(AppError::InvalidInput(format!("Invalid logger name: {}", logger_name)));
+
         }
 
         {
@@ -91,7 +93,7 @@ impl Sqlog {
                 if loggers.len() >= self.config.max_loggers {
                     clear_unused_loggers(&mut loggers).await;
                     if loggers.len() >= self.config.max_loggers {
-                        return Err(anyhow::anyhow!("Maximum number of loggers reached and no unused loggers to clear"));
+                        return Err(AppError::Overload("Maximum number of loggers reached and no unused loggers to clear".to_string()));
                     }
                 }
 
