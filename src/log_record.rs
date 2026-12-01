@@ -53,9 +53,8 @@ pub struct LogRecord {
 }
 
 impl LogRecord {
-    pub fn fmt(&self) -> String {
-        // print with color based on log level
-        let level_str = match self.level {
+    pub fn format(level: LogLevel, code: i32, timestamp: f64, message: &str) -> String {
+        let level_str = match level {
             LogLevel::Debug => "\x1b[34mDEBUG\x1b[0m", // Blue
             LogLevel::Info => "\x1b[36mINFO\x1b[0m", // Cyan
             LogLevel::Warn => "\x1b[33mWARN\x1b[0m",  // Yellow
@@ -64,8 +63,8 @@ impl LogRecord {
         };
 
         let time_str = {
-            let secs = self.timestamp as i64;
-            let nsecs = ((self.timestamp - secs as f64) * 1e9) as u32;
+            let secs = timestamp as i64;
+            let nsecs = ((timestamp - secs as f64) * 1e9) as u32;
 
             let dt_utc = chrono::DateTime::<chrono::Utc>::from_timestamp_secs(
                 secs,
@@ -75,7 +74,7 @@ impl LogRecord {
             dt_local.format("%Y-%m-%d %H:%M:%S%.3f").to_string()
         };
 
-        format!("[{}] [{} ({})]: {}", time_str, level_str, self.code, self.message)
+        format!("[{}] [{} ({})]: {}", time_str, level_str, code, message)
     }
 }
 
@@ -130,6 +129,12 @@ impl LogBatch {
     pub fn is_valid(&self) -> bool {
         let len = self.timestamps.len();
         self.levels.len() == len && self.codes.len() == len && self.messages.len() == len
+    }
+
+    pub fn iter_fields(&self) -> impl Iterator<Item = (f64, LogLevel, i32, &str)> {
+        let len = self.messages.len().min(self.timestamps.len())
+            .min(self.levels.len()).min(self.codes.len());
+        (0..len).map(move |i| (self.timestamps[i], self.levels[i], self.codes[i], self.messages[i].as_str()))
     }
 }
 

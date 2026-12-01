@@ -4,7 +4,7 @@ use tokio::sync::Mutex;
 use std::sync::Arc;
 use anyhow::Result;
 
-use super::log_record::{LogType};
+use super::log_record::{LogRecord, LogType};
 use super::loglite::{LogLite, LogLiteConfig};
 use super::stat_counter::StatCounter;
 use super::error::AppError;
@@ -59,7 +59,6 @@ impl Sqlog {
     pub async fn log(&self, logger_name: &str, value: LogType) -> Result<(), AppError> {
         if logger_name.contains('/') || logger_name.contains('\\') || logger_name.contains("..") {
             return Err(AppError::InvalidInput(format!("Invalid logger name: {}", logger_name)));
-
         }
 
         {
@@ -69,13 +68,17 @@ impl Sqlog {
 
         if self.config.verbose {
             match &value {
-                LogType::Single(record) => println!("[{}] {}", logger_name, record.fmt()), 
+                LogType::Single(record) => println!(
+                    "[{}] {}", logger_name, 
+                    LogRecord::format(record.level, record.code, record.timestamp, &record.message)
+                ), 
                 LogType::Batch(batch) => {
-                    let batch = batch.clone();
-                    let lines = batch.to_records().into_iter()
-                        .map(|r| format!("[{}] {}", logger_name, r.fmt()))
-                        .collect::<Vec<_>>();
-                    let output = lines.join("\n");
+                    let output = batch.iter_fields()
+                        .map(|(timestamp, level, code, message)| {
+                            format!("[{}] {}", logger_name, LogRecord::format(level, code, timestamp, message))
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
                     println!("{}", output);
                 }
             }
