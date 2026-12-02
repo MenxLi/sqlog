@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use tokio_rusqlite::{rusqlite, params};
-use super::log_record::LogRecord;
+use super::log_record::{LogRecord, LogLevel, LogBatch};
+use super::error::AppResult;
 
 pub struct SQLiteDriver {
     pub main_db_path: String,
@@ -168,4 +169,97 @@ impl SQLiteDriver {
         Ok(())
     }
 
+}
+
+pub struct SQLiteReaderDriver {
+    main: tokio_rusqlite::Connection,
+}
+
+pub const MAX_QUERY_LIMIT: usize = 65535;
+
+#[derive(Default, serde::Deserialize)]
+pub struct QueryParams {
+    pub offset: Option<usize>,
+    pub limit: Option<usize>,
+    pub time_start: Option<f64>, 
+    pub time_end: Option<f64>,
+    pub order_desc: Option<bool>,
+
+    /// comma-seperated list of log levels
+    pub level: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+pub struct QueryReturn {
+    count: usize,
+    truncated: bool,
+    batch: LogBatch
+}
+
+impl SQLiteReaderDriver {
+    pub async fn init(main_db_path: &str) -> anyhow::Result<Self> {
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let main = tokio_rusqlite::Connection::open_with_flags(main_db_path, flags).await?;
+        Ok(Self { main })
+    }
+
+    pub async fn query(&self, params: QueryParams) -> AppResult<QueryReturn> {
+
+        let mut sql = String::from("SELECT timestamp, level, code, message FROM logs");
+        let mut conditions = Vec::new();
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(time_start) = params.time_start {
+            conditions.push("timestamp >= ?".to_string());
+            values.push(rusqlite::types::Value::Real(time_start));
+        }
+        if let Some(time_end) = params.time_end {
+            conditions.push("timestamp <= ?".to_string());
+            values.push(rusqlite::types::Value::Real(time_end));
+        }
+        if let Some(level) = params.level {
+            let levels = level.split(',')
+                .map(str::trim)
+                .map(str::parse::<LogLevel>)
+                .collect::<Result<Vec<LogLevel>, _>>()?;
+            conditions.push(format!("level IN ({})", vec!["?"; levels.len()].join(", ")));
+            values.extend(levels.into_iter().map(|level| rusqlite::types::Value::Integer(level as i32 as i64)));
+        }
+
+        if !conditions.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&conditions.join(" AND "));
+        }
+        sql.push_str(" ORDER BY timestamp, idx");
+        if params.order_desc.unwrap_or(false) {
+            sql.push_str(" DESC");
+        }
+        let limit = params.limit.unwrap_or(MAX_QUERY_LIMIT).min(MAX_QUERY_LIMIT);
+        // Fetch one row beyond the page so truncated is exact, not just len == limit.
+        sql.push_str(" LIMIT ?");
+        values.push(rusqlite::types::Value::Integer(limit as i64 + 1));
+        if let Some(offset) = params.offset {
+            sql.push_str(" OFFSET ?");
+            values.push(rusqlite::types::Value::Integer(offset as i64));
+        }
+
+        let mut logs = self.main.call(move |conn| {
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(values.iter()), |row| {
+                Ok(LogRecord {
+                    timestamp: row.get(0)?,
+                    level: LogLevel::from(row.get::<_, i32>(1)?),
+                    code: row.get(2)?,
+                    message: row.get(3)?,
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        }).await.map_err(|e| anyhow::anyhow!(e))?;
+        let truncated = logs.len() > limit;
+        logs.truncate(limit);
+        Ok(QueryReturn {
+            count: logs.len(),
+            truncated,
+            batch: logs.into(),
+        })
+    }
 }

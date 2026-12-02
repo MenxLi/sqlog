@@ -1,5 +1,6 @@
+use super::error::{AppError};
 
-#[derive(serde::Deserialize, Debug, Copy, Clone, PartialEq, Eq, Hash)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
 #[repr(i32)]
 pub enum LogLevel {
@@ -20,6 +21,26 @@ impl From<i32> for LogLevel {
             3 => LogLevel::Error,
             4 => LogLevel::Fatal,
             _ => LogLevel::Info, // Default to Info for unknown values
+        }
+    }
+}
+
+impl std::str::FromStr for LogLevel {
+    type Err = AppError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.to_lowercase().as_str() {
+            "debug" => Ok(LogLevel::Debug),
+            "info" => Ok(LogLevel::Info),
+            "warn" | "warning" => Ok(LogLevel::Warn),
+            "error" => Ok(LogLevel::Error),
+            "fatal" => Ok(LogLevel::Fatal),
+            "0" => Ok(LogLevel::Debug),
+            "1" => Ok(LogLevel::Info),
+            "2" => Ok(LogLevel::Warn),
+            "3" => Ok(LogLevel::Error),
+            "4" => Ok(LogLevel::Fatal),
+            _ => Err(AppError::InvalidInput(format!("unknown log level: {}", value))),
         }
     }
 }
@@ -106,12 +127,34 @@ impl LogBatchRaw {
     }
 }
 
-#[derive(serde::Deserialize, Debug, Clone)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone)]
 pub struct LogBatch {
     pub timestamps: Vec<f64>,
     pub levels: Vec<LogLevel>,
     pub codes: Vec<i32>,
     pub messages: Vec<String>,
+}
+
+impl From<Vec<LogRecord>> for LogBatch {
+    fn from(records: Vec<LogRecord>) -> Self {
+        let len = records.len();
+        let mut timestamps = Vec::with_capacity(len);
+        let mut levels = Vec::with_capacity(len);
+        let mut codes = Vec::with_capacity(len);
+        let mut messages = Vec::with_capacity(len);
+        for record in records {
+            timestamps.push(record.timestamp);
+            levels.push(record.level);
+            codes.push(record.code);
+            messages.push(record.message);
+        }
+        Self {
+            timestamps,
+            levels,
+            codes,
+            messages,
+        }
+    }
 }
 
 impl LogBatch {

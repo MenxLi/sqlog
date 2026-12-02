@@ -25,7 +25,7 @@ pub struct LogLiteConfig {
 
 pub struct LogLite {
     // lock that is held during direct flushes or drains to parent database,
-    lock: Arc<Mutex<()>>,
+    pub lock: Arc<Mutex<()>>,
     log_tx: mpsc::Sender<Vec::<LogRecord>>,
     shutdown_tx: watch::Sender<bool>, 
     workers: Vec<Arc<LogWorker>>,

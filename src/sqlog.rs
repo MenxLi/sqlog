@@ -4,6 +4,8 @@ use tokio::sync::Mutex;
 use std::sync::Arc;
 use anyhow::Result;
 
+use crate::AppResult;
+
 use super::log_record::{LogRecord, LogType};
 use super::loglite::{LogLite, LogLiteConfig};
 use super::stat_counter::StatCounter;
@@ -100,7 +102,7 @@ impl Sqlog {
                     }
                 }
 
-                let logger_path = self.config.logdir.join(format!("{}.db", logger_name));
+                let logger_path = self.resolve_db_path(logger_name)?;
                 let logger = Arc::new(LogLite::spawn(logger_path, &self.config.logger_config).await?);
                 loggers.insert(logger_name.to_string(), Arc::clone(&logger));
                 logger
@@ -109,6 +111,18 @@ impl Sqlog {
 
         logger.log(value).await?;
         Ok(())
+    }
+
+    pub async fn lock_of(&self, logger_name: &str) -> Option<Arc<Mutex<()>>> {
+        let loggers = self.loggers.lock().await;
+        loggers.get(logger_name).map(|logger| Arc::clone(&logger.lock))
+    }
+
+    pub fn resolve_db_path(&self, logger_name: &str) -> AppResult<PathBuf> {
+        if logger_name.contains('/') || logger_name.contains('\\') || logger_name.contains("..") {
+            return Err(AppError::InvalidInput("Invalid logger name".to_string()));
+        }
+        Ok(self.config.logdir.join(format!("{}.db", logger_name)))
     }
 
     pub async fn close_all(&self) {

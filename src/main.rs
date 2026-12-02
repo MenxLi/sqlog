@@ -1,6 +1,6 @@
-use axum::extract::{Path, Json, State};
+use axum::extract::{Path, Json, State, Query};
 use axum::http::{header, HeaderMap};
-use sqlog::{Sqlog, SqlogConfig, LogType};
+use sqlog::{Sqlog, SqlogConfig, LogType, QueryParams, QueryReturn};
 use clap::Parser;
 use sqlog::AppError;
 
@@ -96,6 +96,32 @@ async fn log_batch_handler(
     state.sqlog.log(&logger_name, LogType::Batch(batch)).await
 }
 
+async fn query_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<QueryParams>,
+    Path(logger_name): Path<String>,
+) -> Result<Json<QueryReturn>, AppError> {
+    authorize(&headers, state.token.as_deref())?;
+    let lock = state.sqlog.lock_of(&logger_name).await;
+    let db_path = state.sqlog.resolve_db_path(&logger_name)?;
+    match lock {
+        Some(lock) => {
+            let _guard = lock.lock().await;
+            sqlog::SQLiteReaderDriver::init( &db_path.to_string_lossy()).await?
+                .query(params).await.map(Json)
+        }
+        None => {
+            if std::fs::metadata(&db_path).is_ok() {
+                sqlog::SQLiteReaderDriver::init( &db_path.to_string_lossy()).await?
+                    .query(params).await.map(Json)
+            } else {
+                Err(AppError::NotFound("Logger not found".to_string()))
+            }
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() {
 
@@ -121,6 +147,7 @@ async fn main() {
     let app = axum::Router::new()
         .route("/{logger_name}/log", axum::routing::post(log_handler))
         .route("/{logger_name}/log_batch", axum::routing::post(log_batch_handler))
+        .route("/{logger_name}/query", axum::routing::get(query_handler))
         .with_state(state.clone());
 
     let listener = tokio::net::TcpListener::bind(&args.addr).await

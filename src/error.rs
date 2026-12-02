@@ -7,6 +7,7 @@ pub enum AppError {
     InvalidInput(String), 
     Unauthorized(String),
     Overload(String),
+    NotFound(String),
     Anyhow(anyhow::Error)
 }
 
@@ -22,8 +23,11 @@ impl IntoResponse for AppError {
             AppError::InvalidInput(msg) => (StatusCode::BAD_REQUEST, msg),
             AppError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, msg),
             AppError::Overload(msg) => (StatusCode::SERVICE_UNAVAILABLE, msg),
+            AppError::NotFound(msg) => (StatusCode::NOT_FOUND, msg),
             AppError::Anyhow(err) => (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
         };
         (status, error_message).into_response()
     }
 }
+
+pub type AppResult<T> = Result<T, AppError>;
