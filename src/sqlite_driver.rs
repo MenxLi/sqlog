@@ -171,7 +171,7 @@ impl SQLiteDriver {
 
 }
 
-pub struct SQLiteReaderDriver {
+pub struct SQLiteReader {
     main: tokio_rusqlite::Connection,
 }
 
@@ -193,10 +193,10 @@ pub struct QueryParams {
 pub struct QueryReturn {
     count: usize,
     truncated: bool,
-    batch: LogBatch
+    data: LogBatch,
 }
 
-impl SQLiteReaderDriver {
+impl SQLiteReader {
     pub async fn init(main_db_path: &str) -> anyhow::Result<Self> {
         let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let main = tokio_rusqlite::Connection::open_with_flags(main_db_path, flags).await?;
@@ -259,7 +259,7 @@ impl SQLiteReaderDriver {
         Ok(QueryReturn {
             count: logs.len(),
             truncated,
-            batch: logs.into(),
+            data: logs.into(),
         })
     }
 }

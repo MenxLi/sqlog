@@ -58,10 +58,15 @@ impl Sqlog {
         println!("[{}] {}", time_str, stat.fmt());
     }
 
-    pub async fn log(&self, logger_name: &str, value: LogType) -> Result<(), AppError> {
+    fn validate_logger_name(logger_name: &str) -> Result<(), AppError> {
         if logger_name.contains('/') || logger_name.contains('\\') || logger_name.contains("..") {
             return Err(AppError::InvalidInput(format!("Invalid logger name: {}", logger_name)));
         }
+        Ok(())
+    }
+
+    pub async fn log(&self, logger_name: &str, value: LogType) -> Result<(), AppError> {
+        Self::validate_logger_name(logger_name)?;
 
         {
             let mut stat = self.stat.lock().unwrap();
@@ -114,14 +119,13 @@ impl Sqlog {
     }
 
     pub async fn lock_of(&self, logger_name: &str) -> Option<Arc<Mutex<()>>> {
+        Self::validate_logger_name(logger_name).ok()?;
         let loggers = self.loggers.lock().await;
         loggers.get(logger_name).map(|logger| Arc::clone(&logger.lock))
     }
 
     pub fn resolve_db_path(&self, logger_name: &str) -> AppResult<PathBuf> {
-        if logger_name.contains('/') || logger_name.contains('\\') || logger_name.contains("..") {
-            return Err(AppError::InvalidInput("Invalid logger name".to_string()));
-        }
+        Self::validate_logger_name(logger_name)?;
         Ok(self.config.logdir.join(format!("{}.db", logger_name)))
     }
 

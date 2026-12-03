@@ -108,12 +108,12 @@ async fn query_handler(
     match lock {
         Some(lock) => {
             let _guard = lock.lock().await;
-            sqlog::SQLiteReaderDriver::init( &db_path.to_string_lossy()).await?
+            sqlog::SQLiteReader::init( &db_path.to_string_lossy()).await?
                 .query(params).await.map(Json)
         }
         None => {
             if std::fs::metadata(&db_path).is_ok() {
-                sqlog::SQLiteReaderDriver::init( &db_path.to_string_lossy()).await?
+                sqlog::SQLiteReader::init( &db_path.to_string_lossy()).await?
                     .query(params).await.map(Json)
             } else {
                 Err(AppError::NotFound("Logger not found".to_string()))
