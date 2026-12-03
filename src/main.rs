@@ -146,7 +146,8 @@ async fn main() {
 
     let app = axum::Router::new()
         .route("/{logger_name}/log", axum::routing::post(log_handler))
-        .route("/{logger_name}/log_batch", axum::routing::post(log_batch_handler))
+        .route("/{logger_name}/log_batch", axum::routing::post(log_batch_handler))  // backward compatibility
+        .route("/{logger_name}/log-batch", axum::routing::post(log_batch_handler))
         .route("/{logger_name}/query", axum::routing::get(query_handler))
         .with_state(state.clone());
 

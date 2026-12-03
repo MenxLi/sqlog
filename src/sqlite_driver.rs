@@ -1,5 +1,7 @@
 use std::sync::Arc;
 use tokio_rusqlite::{rusqlite, params};
+use crate::AppError;
+
 use super::log_record::{LogRecord, LogLevel, LogBatch};
 use super::error::AppResult;
 
@@ -189,10 +191,11 @@ pub struct QueryParams {
     pub limit: Option<usize>,
     pub time_start: Option<f64>, 
     pub time_end: Option<f64>,
-    pub order_desc: Option<bool>,
 
     /// comma-seperated list of log levels
     pub level: Option<String>,
+    /// comma-separated list of codes to filter by
+    pub code: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -230,15 +233,21 @@ impl SQLiteReader {
             conditions.push(format!("level IN ({})", vec!["?"; levels.len()].join(", ")));
             values.extend(levels.into_iter().map(|level| rusqlite::types::Value::Integer(level as i32 as i64)));
         }
+        if let Some(code) = params.code {
+            let codes = code.split(',')
+                .map(str::trim)
+                .map(str::parse::<i32>)
+                .collect::<Result<Vec<i32>, _>>()
+                .map_err(|_| AppError::InvalidInput("Failed to parse code".to_string()))?;
+            conditions.push(format!("code IN ({})", vec!["?"; codes.len()].join(", ")));
+            values.extend(codes.into_iter().map(|code| rusqlite::types::Value::Integer(code as i64)));
+        }
 
         if !conditions.is_empty() {
             sql.push_str(" WHERE ");
             sql.push_str(&conditions.join(" AND "));
         }
-        sql.push_str(" ORDER BY timestamp, idx");
-        if params.order_desc.unwrap_or(false) {
-            sql.push_str(" DESC");
-        }
+        sql.push_str(" ORDER BY timestamp, idx");   // oldest first
         let limit = params.limit.unwrap_or(MAX_QUERY_LIMIT).min(MAX_QUERY_LIMIT);
         // Fetch one row beyond the page so truncated is exact, not just len == limit.
         sql.push_str(" LIMIT ?");
