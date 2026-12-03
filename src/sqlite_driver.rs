@@ -88,6 +88,12 @@ impl SQLiteDriver {
             }).await?;
         }
 
+        main_conn.call(move |conn| {
+            conn.execute_batch(
+                "CREATE INDEX IF NOT EXISTS main.index_log_ts ON logs(timestamp);"
+            )
+        }).await?;
+
         // direct flushes and drain commits both run on this connection, so keep the
         // rollback journal and full sync: a crash mid-drain must roll back
         main_conn.call(move |conn| {
